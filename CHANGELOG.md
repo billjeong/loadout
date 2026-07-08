@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+### Added
+- `--remove` 플래그: 설치된 조각의 마커 블록을 제거하고 guard 품목은 `.claude/settings.json`의 `hooks.Stop`에서 `coach --hook` 항목을 역병합한다(사용자 훅 보존). 접합부 빈 줄만 국소 정리(소유 밖 텍스트 불가침). 딸린 `files/` 사본과 multiagent 스캐폴드는 store 소유가 아니라 삭제하지 않는다(multiagent는 exit 2로 거부·안내). `--pick`과 동시 사용 불가, `--dry-run` 지원.
+
 ## [0.2.0] - 2026-07-05
 ### Added
 - knot 조각 입점: 자동층 블록($KNOT_VAULT 게이트). 기존 `--with-knot` 관리블록 감지 시 생략(meta `skip_if_contains`).

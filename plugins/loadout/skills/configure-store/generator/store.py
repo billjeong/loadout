@@ -100,6 +100,32 @@ def merge_claude_settings_hook(target: Path, hook_file: Path, dry: bool) -> str:
     return "Stop 훅 병합 → .claude/settings.json (coach --hook)"
 
 
+def remove_claude_settings_hook(target: Path, dry: bool) -> str:
+    """대상 .claude/settings.json의 hooks.Stop에서 coach --hook 항목만 제거(merge의 역연산).
+    merge와 의도적으로 비대칭: 파일이 없거나 파싱 실패면 새로 만들거나 리셋하지 않고 원본을
+    그대로 둔다 — 빼는 동작은 더하는 동작보다 보수적이어야 사용자 설정을 잃지 않는다."""
+    dest = target / ".claude" / "settings.json"
+    if not dest.is_file():
+        return "Stop 훅 없음 — 제거할 것 없음"
+    try:
+        data = json.loads(dest.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return "[경고] .claude/settings.json 파싱 실패 — 훅 제거 건너뜀(파일 미변경)"
+    if not isinstance(data, dict):
+        return "[경고] .claude/settings.json이 객체가 아님 — 훅 제거 건너뜀(파일 미변경)"
+    hooks = data.get("hooks")
+    stop = hooks.get("Stop") if isinstance(hooks, dict) else None
+    if not isinstance(stop, list):
+        return "Stop 훅 없음 — 제거할 것 없음"
+    kept = [e for e in stop if GUARD_HOOK_MARKER not in json.dumps(e, ensure_ascii=False)]
+    if len(kept) == len(stop):
+        return "coach --hook 항목 없음 — 제거할 것 없음"
+    hooks["Stop"] = kept
+    if not dry:
+        dest.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return "Stop 훅 제거 → .claude/settings.json (coach --hook)"
+
+
 def install_fragment(target: Path, name: str, dry: bool) -> str:
     """조각을 대상 CLAUDE.md에 멱등 삽입(마커 교체-또는-append) + files/ 트리 복사."""
     frag_dir = FRAGMENTS_DIR / name
@@ -135,6 +161,45 @@ def install_fragment(target: Path, name: str, dry: bool) -> str:
         msg = merge_claude_settings_hook(target, frag_dir / hook_rel, dry)
         extra += f" (+{msg})"
     return f"{name} {action} → {INSTRUCTION_FILE}{extra}"
+
+
+def remove_marker_block(text: str, name: str) -> tuple[str, bool]:
+    """CLAUDE.md 텍스트에서 name 조각의 마커 블록만 제거한다(설치기 소유 범위만).
+    삭제 스플라이스 접합부의 과잉 빈 줄만 국소 정리 — 전역 재작성 금지(소유 밖 텍스트 불가침).
+    반환: (새 텍스트, 제거 여부)."""
+    start, end = marker(name)
+    m = re.search(re.escape(start) + r".*?" + re.escape(end), text, flags=re.S)
+    if not m:
+        return text, False
+    head, tail = text[:m.start()].rstrip("\n"), text[m.end():].lstrip("\n")
+    new = head + "\n\n" + tail if head and tail else head + tail
+    new = new.rstrip("\n")
+    return (new + "\n" if new else ""), True
+
+
+def remove_fragment(target: Path, name: str, dry: bool) -> str:
+    """조각 마커 블록을 대상 CLAUDE.md에서 제거(install_fragment의 역연산).
+    딸린 files/ 사본은 사용자가 수정했을 수 있어 삭제하지 않고 목록만 알린다.
+    meta에 claude_settings_hook이 있으면 Stop 훅도 역병합한다."""
+    frag_dir = FRAGMENTS_DIR / name
+    instr = target / INSTRUCTION_FILE
+    text = instr.read_text(encoding="utf-8") if instr.is_file() else ""
+    new, removed = remove_marker_block(text, name)
+    if not removed:
+        return f"[안내] {name}: 설치돼 있지 않음 — 건너뜁니다"
+    if not dry:
+        instr.write_text(new, encoding="utf-8")
+    extra = ""
+    meta_path = frag_dir / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+    if meta.get("claude_settings_hook"):
+        extra += f" (+{remove_claude_settings_hook(target, dry)})"
+    files_dir = frag_dir / "files"
+    if files_dir.is_dir():
+        rels = sorted(str(src.relative_to(files_dir)) for src in files_dir.rglob("*") if src.is_file())
+        if rels:
+            extra += f" (딸린 파일 {len(rels)}개는 삭제하지 않음 — 수동 확인: {', '.join(rels)})"
+    return f"{name} 제거 → {INSTRUCTION_FILE}{extra}"
 
 
 def find_multiagent_init() -> Path | None:
@@ -191,6 +256,47 @@ def install_multiagent(target: Path, dry: bool) -> str:
     return f"multiagent 스캐폴드 설치 (init.py 위임, 보존 조각 {len(saved)}개 재부착)"
 
 
+def run_remove(args, catalog: dict) -> None:
+    """--remove: 설치된 조각 마커 블록 + guard Stop 훅을 역연산으로 제거.
+    배타 재검사 불필요 — 제거는 설치 집합을 단조 감소시켜 새 충돌을 만들 수 없다.
+    딸린 files/·multiagent 스캐폴드는 store 소유가 아니라 손대지 않는다."""
+    if not args.target:
+        print("[error] --remove는 --target이 필요합니다.")
+        sys.exit(2)
+    names = [p.strip() for p in args.remove.split(",") if p.strip()]
+    names = list(dict.fromkeys(names))
+    unknown = [n for n in names if n not in catalog]
+    if unknown:
+        print(f"[error] 없는 품목: {', '.join(unknown)}")
+        sys.exit(2)
+    scaffold = [n for n in names if catalog[n].get("scaffold")]
+    if scaffold:
+        for n in scaffold:
+            print(f"[error] {catalog[n]['label']}: store가 설치하지 않은 스캐폴드 품목입니다"
+                  f"(init.py 위임) — configure-multiagent 쪽 제거 절차를 이용하세요.")
+        sys.exit(2)
+    target = Path(args.target).expanduser().resolve()
+    if target == SCRIPT_DIR or SCRIPT_DIR in target.parents or target in SCRIPT_DIR.parents:
+        sys.exit(f"[error] installer 트리 안에서는 제거할 수 없습니다: {target}")
+    installed = installed_names(target)
+    todo = [n for n in names if n in installed]
+    for n in names:
+        if n not in installed:
+            print(f"[안내] {catalog[n]['label']}: 설치돼 있지 않음 — 건너뜁니다")
+    if not todo:
+        print("  제거할 품목이 없습니다.")
+        return
+    print(f"  target : {target}")
+    print(f"  제거할 품목: {', '.join(catalog[n]['label'] for n in todo)}")
+    if not args.yes and not args.dry_run:
+        if input("\n제거할까요? [y/N]: ").strip().lower() not in ("y", "yes"):
+            sys.exit("취소됨")
+    prefix = "(dry) " if args.dry_run else ""
+    for n in todo:
+        print(f"  {prefix}{remove_fragment(target, n, dry=args.dry_run)}")
+    print("\n  완료.")
+
+
 def main() -> None:
     # Windows cp949 등 UTF-8이 아닌 콘솔에서 조각 설명·안내문의 EM DASH(—) 출력이
     # UnicodeEncodeError로 죽는 것을 막는다. argparse의 --help/오류 출력도 같은 스트림을
@@ -205,11 +311,20 @@ def main() -> None:
     ap.add_argument("--pick", help="설치할 품목(쉼표 구분, 예: karpathy,agent-loop)")
     ap.add_argument("--yes", action="store_true", help="확인 프롬프트 생략")
     ap.add_argument("--dry-run", action="store_true", help="실제 쓰지 않고 미리보기")
+    ap.add_argument("--remove", help="제거할 품목(쉼표 구분, --pick과 동시 사용 불가)")
     args = ap.parse_args()
 
     catalog = load_catalog()
     if not catalog:
         sys.exit(f"[error] fragments가 없습니다: {FRAGMENTS_DIR}")
+
+    if args.pick and args.remove:
+        print("[error] --pick과 --remove는 함께 쓸 수 없습니다.")
+        sys.exit(2)
+
+    if args.remove:
+        run_remove(args, catalog)
+        return
 
     if args.list or not (args.target and args.pick):
         print_catalog(catalog)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -316,6 +317,75 @@ def encoding_checks() -> int:
     return fails
 
 
+def remove_checks() -> int:
+    fails = 0
+    with tempfile.TemporaryDirectory() as d:
+        # 1. 설치 후 제거 → 마커 사라짐, exit 0
+        tgt = Path(d) / "r1"
+        run([sys.executable, str(STORE), "--target", str(tgt), "--pick", "karpathy", "--yes"])
+        r = run([sys.executable, str(STORE), "--target", str(tgt), "--remove", "karpathy", "--yes"])
+        text = (tgt / "CLAUDE.md").read_text(encoding="utf-8")
+        ok = r.returncode == 0 and KARPATHY_START not in text and KARPATHY_END not in text
+        print(f"  {'PASS' if ok else 'FAIL'} 조각 제거(마커 삭제)"); fails += 0 if ok else 1
+        # 2. 설치 안 된 품목 제거 → exit 0, 무변경, "건너뜁니다"
+        before = (tgt / "CLAUDE.md").read_text(encoding="utf-8")
+        r = run([sys.executable, str(STORE), "--target", str(tgt), "--remove", "fable5-solo", "--yes"])
+        ok = (r.returncode == 0 and "건너뜁니다" in r.stdout
+              and (tgt / "CLAUDE.md").read_text(encoding="utf-8") == before)
+        print(f"  {'PASS' if ok else 'FAIL'} 미설치 제거는 무해한 no-op"); fails += 0 if ok else 1
+        # 3. 두 조각 중 하나만 제거 → 남는 조각 byte-exact 보존 + \n\n\n 없음
+        tgt2 = Path(d) / "r2"
+        run([sys.executable, str(STORE), "--target", str(tgt2), "--pick", "karpathy,agent-loop", "--yes"])
+        loop_block = re.search(r"<!-- store:agent-loop:start -->.*?<!-- store:agent-loop:end -->",
+                               (tgt2 / "CLAUDE.md").read_text(encoding="utf-8"), re.S).group(0)
+        run([sys.executable, str(STORE), "--target", str(tgt2), "--remove", "karpathy", "--yes"])
+        text = (tgt2 / "CLAUDE.md").read_text(encoding="utf-8")
+        ok = KARPATHY_START not in text and loop_block in text and "\n\n\n" not in text
+        print(f"  {'PASS' if ok else 'FAIL'} 남는 조각 byte-exact+빈줄 정리"); fails += 0 if ok else 1
+        # 4. guard 제거 → coach --hook 사라짐, 사용자 훅은 보존
+        tgt3 = Path(d) / "r3"; (tgt3 / ".claude").mkdir(parents=True)
+        (tgt3 / ".claude" / "settings.json").write_text(
+            '{"hooks": {"Stop": [{"type": "command", "command": "echo user-own"}]}}', encoding="utf-8")
+        run([sys.executable, str(STORE), "--target", str(tgt3), "--pick", "guard", "--yes"])
+        run([sys.executable, str(STORE), "--target", str(tgt3), "--remove", "guard", "--yes"])
+        cmds = json.dumps(json.loads((tgt3 / ".claude" / "settings.json").read_text(encoding="utf-8")))
+        ok = "user-own" in cmds and "coach --hook" not in cmds
+        print(f"  {'PASS' if ok else 'FAIL'} guard 훅 역병합(사용자 훅 보존)"); fails += 0 if ok else 1
+        # 5. 없는 품목 제거 → exit 2, 대상 무생성
+        tgt4 = Path(d) / "r4"
+        r = run([sys.executable, str(STORE), "--target", str(tgt4), "--remove", "no-such-item", "--yes"])
+        ok = r.returncode == 2 and not tgt4.exists()
+        print(f"  {'PASS' if ok else 'FAIL'} 없는 품목 제거 거부(exit 2)"); fails += 0 if ok else 1
+        # 6. multiagent 제거 → exit 2, "configure-multiagent" 안내
+        tgt5 = Path(d) / "r5"
+        r = run([sys.executable, str(STORE), "--target", str(tgt5), "--remove", "multiagent", "--yes"])
+        ok = r.returncode == 2 and "configure-multiagent" in (r.stdout + r.stderr)
+        print(f"  {'PASS' if ok else 'FAIL'} 스캐폴드 제거 거부(범위 밖)"); fails += 0 if ok else 1
+        # 7. --pick과 --remove 동시 → exit 2
+        r = run([sys.executable, str(STORE), "--target", str(Path(d) / "r6"),
+                 "--pick", "karpathy", "--remove", "karpathy", "--yes"])
+        ok = r.returncode == 2
+        print(f"  {'PASS' if ok else 'FAIL'} --pick+--remove 동시 거부"); fails += 0 if ok else 1
+        # 8. dry-run 제거 → exit 0, 실제 파일 무변경, "(dry)" 접두
+        tgt7 = Path(d) / "r7"
+        run([sys.executable, str(STORE), "--target", str(tgt7), "--pick", "karpathy", "--yes"])
+        before = (tgt7 / "CLAUDE.md").read_text(encoding="utf-8")
+        r = run([sys.executable, str(STORE), "--target", str(tgt7), "--remove", "karpathy", "--yes", "--dry-run"])
+        ok = (r.returncode == 0 and "(dry)" in r.stdout
+              and (tgt7 / "CLAUDE.md").read_text(encoding="utf-8") == before)
+        print(f"  {'PASS' if ok else 'FAIL'} dry-run 제거는 무변경"); fails += 0 if ok else 1
+        # 9. 딸린 파일 있는 조각 제거 → 마커는 사라지되 files/ 사본은 보존 + 알림
+        tgt8 = Path(d) / "r8"
+        run([sys.executable, str(STORE), "--target", str(tgt8), "--pick", "agent-loop", "--yes"])
+        r = run([sys.executable, str(STORE), "--target", str(tgt8), "--remove", "agent-loop", "--yes"])
+        text = (tgt8 / "CLAUDE.md").read_text(encoding="utf-8")
+        ok = ("<!-- store:agent-loop:start -->" not in text
+              and (tgt8 / "prep" / "goal-prompt.template.md").is_file()
+              and "삭제하지 않음" in r.stdout)
+        print(f"  {'PASS' if ok else 'FAIL'} 딸린 파일 보존(마커만 제거)"); fails += 0 if ok else 1
+    return fails
+
+
 def main() -> None:
     fails = catalog_checks()
     fails += karpathy_fragment_checks()
@@ -328,6 +398,7 @@ def main() -> None:
     fails += multiagent_checks()
     fails += multiagent_safety_checks()
     fails += encoding_checks()
+    fails += remove_checks()
     print("전부 PASS" if fails == 0 else f"{fails}개 FAIL")
     sys.exit(1 if fails else 0)
 
