@@ -34,6 +34,7 @@ description: Use when the user wants to pick-and-install CLAUDE.md 구성 조각
 ## Do NOT
 
 - 조각 내용을 손으로 CLAUDE.md에 붙여넣지 말 것(마커 없는 야생 설치 금지).
+- `--dry-run` diff 출력을 요약·재작성하지 말 것 — stdout을 그대로 보여줄 것(결정적 미리보기 보존).
 - 같은 코너 배타를 우회해 설치하지 말 것.
 - 플러그인 자신의 폴더 안에 설치하지 말 것.
 - multi-agent-starter의 파일을 수정하지 말 것(위임 호출만).

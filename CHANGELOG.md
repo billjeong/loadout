@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+### Changed
+- `--dry-run`이 액션명만 출력하던 것에서 CLAUDE.md와 `.claude/settings.json`의 실제 변경분을 unified diff로 미리보기하도록 강화. settings.json은 파싱→재직렬화한 canonical 양쪽을 비교해 포맷 노이즈 없이 실제 변경만 표시. 위임형 multiagent는 init.py가 자체 dry-run을 지원하지 않아 범위 밖.
+
 ## [0.2.0] - 2026-07-05
 ### Added
 - knot 조각 입점: 자동층 블록($KNOT_VAULT 게이트). 기존 `--with-knot` 관리블록 감지 시 생략(meta `skip_if_contains`).

@@ -316,6 +316,40 @@ def encoding_checks() -> int:
     return fails
 
 
+def dry_run_diff_checks() -> int:
+    fails = 0
+    with tempfile.TemporaryDirectory() as d:
+        # 1. 신규 설치 dry-run → diff 헤더(+++/---)와 추가줄(+마커) 표시, 파일 미생성
+        tgt = Path(d) / "dd1"
+        r = run([sys.executable, str(STORE), "--target", str(tgt), "--pick", "karpathy", "--dry-run", "--yes"])
+        ok = (r.returncode == 0 and "+++" in r.stdout and "---" in r.stdout
+              and "+<!-- store:karpathy:start -->" in r.stdout
+              and not (tgt / "CLAUDE.md").is_file())
+        print(f"  {'PASS' if ok else 'FAIL'} 신규 설치 diff + 파일 미생성"); fails += 0 if ok else 1
+        # 2. 실제 설치 후 동일 내용 재-dry-run → 변경 없음 안내
+        run([sys.executable, str(STORE), "--target", str(tgt), "--pick", "karpathy", "--yes"])
+        r = run([sys.executable, str(STORE), "--target", str(tgt), "--pick", "karpathy", "--dry-run", "--yes"])
+        ok = r.returncode == 0 and "변경 없음" in r.stdout
+        print(f"  {'PASS' if ok else 'FAIL'} 무변경 no-op 명시 표시"); fails += 0 if ok else 1
+        # 3. 기존 다른 내용 블록 교체 dry-run → 옛 내용(-)과 새 조각(+) 함께, 파일 무변경
+        tgt2 = Path(d) / "dd2"; tgt2.mkdir(parents=True)
+        (tgt2 / "CLAUDE.md").write_text(
+            "<!-- store:karpathy:start -->\nOLD-BODY-XYZ\n<!-- store:karpathy:end -->\n", encoding="utf-8")
+        before = (tgt2 / "CLAUDE.md").read_text(encoding="utf-8")
+        r = run([sys.executable, str(STORE), "--target", str(tgt2), "--pick", "karpathy", "--dry-run", "--yes"])
+        ok = ("-OLD-BODY-XYZ" in r.stdout and "Think Before Coding" in r.stdout
+              and (tgt2 / "CLAUDE.md").read_text(encoding="utf-8") == before)
+        print(f"  {'PASS' if ok else 'FAIL'} 교체 diff(옛-/새+) + 파일 무변경"); fails += 0 if ok else 1
+        # 4. guard dry-run → settings.json diff에 coach --hook 추가줄, 두 파일 미생성
+        tgt3 = Path(d) / "dd3"
+        r = run([sys.executable, str(STORE), "--target", str(tgt3), "--pick", "guard", "--dry-run", "--yes"])
+        ok = (r.returncode == 0 and "settings.json" in r.stdout and "coach --hook" in r.stdout
+              and not (tgt3 / ".claude" / "settings.json").is_file()
+              and not (tgt3 / "CLAUDE.md").is_file())
+        print(f"  {'PASS' if ok else 'FAIL'} guard settings.json diff + 미생성"); fails += 0 if ok else 1
+    return fails
+
+
 def main() -> None:
     fails = catalog_checks()
     fails += karpathy_fragment_checks()
@@ -328,6 +362,7 @@ def main() -> None:
     fails += multiagent_checks()
     fails += multiagent_safety_checks()
     fails += encoding_checks()
+    fails += dry_run_diff_checks()
     print("전부 PASS" if fails == 0 else f"{fails}개 FAIL")
     sys.exit(1 if fails else 0)
 

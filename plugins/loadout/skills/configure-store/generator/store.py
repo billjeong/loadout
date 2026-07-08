@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import re
@@ -28,6 +29,14 @@ INSTRUCTION_FILE = "CLAUDE.md"   # 1차 = claude flavor만. 2차서 flavor 매�
 
 def marker(name: str) -> tuple[str, str]:
     return f"<!-- store:{name}:start -->", f"<!-- store:{name}:end -->"
+
+
+def render_diff(before: str, after: str, label: str) -> str:
+    """before→after의 unified diff 문자열(변경 없으면 빈 문자열).
+    splitlines(keepends=True) + ''.join — 각 줄에 개행이 이미 붙어 중복 개행을 피한다."""
+    return "".join(difflib.unified_diff(
+        before.splitlines(keepends=True), after.splitlines(keepends=True),
+        fromfile=f"{label} (변경 전)", tofile=f"{label} (변경 후)"))
 
 
 def load_catalog() -> dict[str, dict]:
@@ -86,6 +95,8 @@ def merge_claude_settings_hook(target: Path, hook_file: Path, dry: bool) -> str:
         data = {}
     if not isinstance(data, dict):
         data = {}
+    import copy
+    before = copy.deepcopy(data)   # 변경 전 스냅샷(정규화·병합 이전) — dry diff에서 canonical 비교용
     hooks = data.get("hooks")
     if not isinstance(hooks, dict):
         hooks = data["hooks"] = {}
@@ -94,9 +105,17 @@ def merge_claude_settings_hook(target: Path, hook_file: Path, dry: bool) -> str:
         stop = hooks["Stop"] = []
     stop[:] = [e for e in stop if GUARD_HOOK_MARKER not in json.dumps(e, ensure_ascii=False)]
     stop.append(entry)
-    if not dry:
+    after_text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    if dry:
+        # 원본 raw 바이트가 아니라 파싱→재직렬화한 canonical 양쪽을 비교 — 사용자가 손으로
+        # 다르게 포맷한 기존 파일이 있어도 포맷 차이 노이즈 없이 "우리가 바꾼 부분"만 보인다.
+        before_text = (json.dumps(before, indent=2, ensure_ascii=False) + "\n") if before else ""
+        diff = render_diff(before_text, after_text, ".claude/settings.json")
+        if diff:
+            print(diff)
+    else:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        dest.write_text(after_text, encoding="utf-8")
     return "Stop 훅 병합 → .claude/settings.json (coach --hook)"
 
 
@@ -113,7 +132,10 @@ def install_fragment(target: Path, name: str, dry: bool) -> str:
     else:
         new = (text.rstrip("\n") + "\n\n" if text else "") + block + "\n"
         action = "설치"
-    if not dry:
+    if dry:
+        diff = render_diff(text, new, INSTRUCTION_FILE)
+        print(diff if diff else "    (내용 동일 — 변경 없음)")
+    else:
         target.mkdir(parents=True, exist_ok=True)
         instr.write_text(new, encoding="utf-8")
     files_dir = frag_dir / "files"
@@ -172,6 +194,7 @@ def install_multiagent(target: Path, dry: bool) -> str:
             if m:
                 saved.append(m.group(0))
     if dry:
+        # 위임 대상 init.py가 자체 dry-run을 지원하지 않아 CLAUDE.md diff 미리보기 불가 — 범위 밖.
         return f"multiagent 스캐폴드 위임 예정 ({init_py}, 보존 조각 {len(saved)}개)"
     bak = target / f"{INSTRUCTION_FILE}.loadout-bak"
     if instr.is_file():
