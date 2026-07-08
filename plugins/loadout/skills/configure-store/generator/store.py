@@ -51,6 +51,31 @@ def print_catalog(catalog: dict[str, dict]) -> None:
     print("\n규칙: 같은 코너 품목끼리는 함께 설치할 수 없습니다(상호배타). 코너가 다르면 조합 자유.")
 
 
+def print_status(target: Path, catalog: dict[str, dict]) -> None:
+    """대상 폴더의 실제 설치 현황을 읽기 전용으로 출력.
+    installed_names()로 마커를 스캔하고 multiagent_installed() 휴리스틱을 더해
+    카탈로그 라벨·코너를 붙인다. 카탈로그에 없는 마커는 [미상 품목]으로 분리 표시."""
+    marker_names = installed_names(target)
+    heuristic_multiagent = "multiagent" not in marker_names and multiagent_installed(target)
+    names = marker_names | ({"multiagent"} if heuristic_multiagent else set())
+    print(f"CLAUDE.md 구성 백화점 — 설치 현황: {target}")
+    if not names:
+        print("  (설치된 품목 없음)")
+        return
+    i = 0
+    for name, m in catalog.items():
+        if name not in names:
+            continue
+        i += 1
+        tag = " (휴리스틱 감지 — 마커 없음)" if name == "multiagent" and heuristic_multiagent else ""
+        print(f"  {i}. {m['label']} ({name}) — 코너: {m['corner']}{tag}")
+    unknown = sorted(n for n in marker_names if n not in catalog)
+    if unknown:
+        print("  [미상 품목] 카탈로그에 없는 마커 — 구버전 잔재이거나 수동 삽입일 수 있습니다:")
+        for name in unknown:
+            print(f"     · {name}")
+
+
 def installed_names(target: Path) -> set[str]:
     instr = target / INSTRUCTION_FILE
     if not instr.is_file():
@@ -205,11 +230,18 @@ def main() -> None:
     ap.add_argument("--pick", help="설치할 품목(쉼표 구분, 예: karpathy,agent-loop)")
     ap.add_argument("--yes", action="store_true", help="확인 프롬프트 생략")
     ap.add_argument("--dry-run", action="store_true", help="실제 쓰지 않고 미리보기")
+    ap.add_argument("--status", action="store_true", help="대상 폴더의 설치 현황 출력(읽기 전용)")
     args = ap.parse_args()
 
     catalog = load_catalog()
     if not catalog:
         sys.exit(f"[error] fragments가 없습니다: {FRAGMENTS_DIR}")
+
+    if args.status:
+        if not args.target:
+            sys.exit("[error] --status에는 --target이 필요합니다.")
+        print_status(Path(args.target).expanduser().resolve(), catalog)
+        return
 
     if args.list or not (args.target and args.pick):
         print_catalog(catalog)

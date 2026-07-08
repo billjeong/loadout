@@ -316,6 +316,44 @@ def encoding_checks() -> int:
     return fails
 
 
+def status_checks() -> int:
+    fails = 0
+    with tempfile.TemporaryDirectory() as d:
+        # 1. 빈 폴더 → "(설치된 품목 없음)", exit 0
+        tgt = Path(d) / "s1"
+        r = run([sys.executable, str(STORE), "--target", str(tgt), "--status"])
+        ok = r.returncode == 0 and "설치된 품목 없음" in r.stdout
+        print(f"  {'PASS' if ok else 'FAIL'} 빈 폴더 status(품목 없음)"); fails += 0 if ok else 1
+        # 2. karpathy 설치 후 → 라벨·코너 표기, exit 0
+        run([sys.executable, str(STORE), "--target", str(tgt), "--pick", "karpathy", "--yes"])
+        r = run([sys.executable, str(STORE), "--target", str(tgt), "--status"])
+        ok = r.returncode == 0 and "카파시 4원칙 (karpathy)" in r.stdout and "행동 규율" in r.stdout
+        print(f"  {'PASS' if ok else 'FAIL'} 설치 품목 라벨·코너 출력"); fails += 0 if ok else 1
+        # 3. 카탈로그에 없는 마커 → [미상 품목]으로 분리, 거부 아님(exit 0)
+        tgt2 = Path(d) / "s2"; tgt2.mkdir(parents=True)
+        (tgt2 / "CLAUDE.md").write_text(
+            "<!-- store:no-such-thing:start -->\nx\n<!-- store:no-such-thing:end -->\n", encoding="utf-8")
+        r = run([sys.executable, str(STORE), "--target", str(tgt2), "--status"])
+        ok = r.returncode == 0 and "미상 품목" in r.stdout and "no-such-thing" in r.stdout
+        print(f"  {'PASS' if ok else 'FAIL'} 미상 마커 [미상 품목] 표기"); fails += 0 if ok else 1
+        # 4. 마커 없이 _shared만 있는 멀티 스캐폴드 → 휴리스틱 감지 표기
+        tgt3 = Path(d) / "s3"; (tgt3 / "_shared").mkdir(parents=True)
+        (tgt3 / "_shared" / "orchestrator-rules.md").write_text("stub", encoding="utf-8")
+        r = run([sys.executable, str(STORE), "--target", str(tgt3), "--status"])
+        ok = r.returncode == 0 and "멀티에이전트 (multiagent)" in r.stdout and "휴리스틱 감지" in r.stdout
+        print(f"  {'PASS' if ok else 'FAIL'} 멀티 휴리스틱 감지 표기"); fails += 0 if ok else 1
+        # 5. --target 없이 --status → 오류(exit != 0), 무변경
+        r = run([sys.executable, str(STORE), "--status"])
+        ok = r.returncode != 0 and "--target" in (r.stdout + r.stderr)
+        print(f"  {'PASS' if ok else 'FAIL'} --target 없으면 오류"); fails += 0 if ok else 1
+        # 6. status는 읽기 전용 — 대상 폴더에 아무 파일도 만들지 않음
+        tgt4 = Path(d) / "s4"
+        run([sys.executable, str(STORE), "--target", str(tgt4), "--status"])
+        ok = not tgt4.exists()
+        print(f"  {'PASS' if ok else 'FAIL'} status는 읽기 전용(무생성)"); fails += 0 if ok else 1
+    return fails
+
+
 def main() -> None:
     fails = catalog_checks()
     fails += karpathy_fragment_checks()
@@ -328,6 +366,7 @@ def main() -> None:
     fails += multiagent_checks()
     fails += multiagent_safety_checks()
     fails += encoding_checks()
+    fails += status_checks()
     print("전부 PASS" if fails == 0 else f"{fails}개 FAIL")
     sys.exit(1 if fails else 0)
 

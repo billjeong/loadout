@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+### Added
+- `--status` 플래그: 대상 폴더의 설치 현황을 읽기 전용으로 출력(카탈로그 라벨·코너 표기, 멀티에이전트 휴리스틱 감지, 카탈로그 미등재 마커는 `[미상 품목]`으로 분리 표시).
+
 ## [0.2.0] - 2026-07-05
 ### Added
 - knot 조각 입점: 자동층 블록($KNOT_VAULT 게이트). 기존 `--with-knot` 관리블록 감지 시 생략(meta `skip_if_contains`).
