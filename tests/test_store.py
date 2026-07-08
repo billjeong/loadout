@@ -16,7 +16,7 @@ KARPATHY_START, KARPATHY_END = "<!-- store:karpathy:start -->", "<!-- store:karp
 
 
 def run(args: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(args, capture_output=True, text=True)
+    return subprocess.run(args, capture_output=True, text=True, encoding="utf-8")
 
 
 FAKE_INIT = '''#!/usr/bin/env python3
@@ -46,7 +46,7 @@ sys.exit(3)
 def run_env(args: list[str], env_extra: dict) -> subprocess.CompletedProcess:
     import os
     env = dict(os.environ); env.update(env_extra)
-    return subprocess.run(args, capture_output=True, text=True, env=env)
+    return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", env=env)
 
 
 def catalog_checks() -> int:
@@ -291,6 +291,31 @@ def multiagent_safety_checks() -> int:
     return fails
 
 
+def encoding_checks() -> int:
+    """cp949 등 비-UTF-8 콘솔에서 EM DASH(—) 출력 크래시 회귀 방지.
+    PYTHONIOENCODING로 자식 stdio 인코딩을 강제해 플랫폼 무관하게 버그 조건을 재현한다."""
+    fails = 0
+    cp949 = {"PYTHONIOENCODING": "cp949"}
+    with tempfile.TemporaryDirectory() as d:
+        # 1. --list: EM DASH 포함 카탈로그를 cp949 stdio로 출력해도 크래시 없이 exit 0
+        r = run_env([sys.executable, str(STORE), "--list"], cp949)
+        ok = r.returncode == 0 and "Traceback" not in (r.stdout + r.stderr)
+        print(f"  {'PASS' if ok else 'FAIL'} cp949 --list 크래시 없음(exit 0)"); fails += 0 if ok else 1
+        # 2. 배타 위반: cp949에서도 계약된 exit 2 유지(트레이스백 exit 1 아님)
+        tgt = Path(d) / "e1"
+        r = run_env([sys.executable, str(STORE), "--target", str(tgt),
+                     "--pick", "fable5-solo,multiagent", "--yes"], cp949)
+        ok = r.returncode == 2 and "Traceback" not in (r.stdout + r.stderr)
+        print(f"  {'PASS' if ok else 'FAIL'} cp949 배타 위반 exit 2 유지"); fails += 0 if ok else 1
+        # 3. knot skip_note(— 포함) 경로도 cp949에서 크래시 없이 exit 0
+        tgt2 = Path(d) / "e2"; tgt2.mkdir(parents=True)
+        (tgt2 / "CLAUDE.md").write_text("# x\n<!-- knot:start -->\nold\n<!-- knot:end -->\n", encoding="utf-8")
+        r = run_env([sys.executable, str(STORE), "--target", str(tgt2), "--pick", "knot", "--yes"], cp949)
+        ok = r.returncode == 0 and "Traceback" not in (r.stdout + r.stderr) and "생략" in r.stdout
+        print(f"  {'PASS' if ok else 'FAIL'} cp949 knot skip_note 크래시 없음"); fails += 0 if ok else 1
+    return fails
+
+
 def main() -> None:
     fails = catalog_checks()
     fails += karpathy_fragment_checks()
@@ -302,6 +327,7 @@ def main() -> None:
     fails += guard_checks()
     fails += multiagent_checks()
     fails += multiagent_safety_checks()
+    fails += encoding_checks()
     print("전부 PASS" if fails == 0 else f"{fails}개 FAIL")
     sys.exit(1 if fails else 0)
 

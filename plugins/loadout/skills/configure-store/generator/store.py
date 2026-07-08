@@ -192,6 +192,13 @@ def install_multiagent(target: Path, dry: bool) -> str:
 
 
 def main() -> None:
+    # Windows cp949 등 UTF-8이 아닌 콘솔에서 조각 설명·안내문의 EM DASH(—) 출력이
+    # UnicodeEncodeError로 죽는 것을 막는다. argparse의 --help/오류 출력도 같은 스트림을
+    # 쓰므로 파서 생성 전에 재설정. backslashreplace = 무엇이 깨졌는지 숨기지 않고 노출.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
     ap = argparse.ArgumentParser(description="CLAUDE.md 구성 백화점 (결정적 조각 설치기)")
     ap.add_argument("--list", action="store_true", help="카탈로그 출력")
     ap.add_argument("--target", help="설치 대상 폴더")
