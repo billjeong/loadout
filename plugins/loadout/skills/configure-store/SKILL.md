@@ -30,6 +30,7 @@ description: Use when the user wants to pick-and-install CLAUDE.md 구성 조각
 ## 새 구성 추가 (입점)
 
 `generator/fragments/_TEMPLATE/README.md` 참조 — 폴더 복사 + meta.json(코너 지정) + fragment.md 작성이 전부다.
+입점 후 `python3 generator/store.py --lint`로 규격(폴더명·필수 키·본문 존재 등)을 검사한다(exit 0=통과).
 
 ## Do NOT
 

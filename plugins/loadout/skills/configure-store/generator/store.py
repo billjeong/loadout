@@ -40,6 +40,53 @@ def load_catalog() -> dict[str, dict]:
     return catalog
 
 
+LINT_REQUIRED_KEYS = ("label", "corner", "desc", "available")
+
+
+def lint_catalog() -> list[str]:
+    """카탈로그 조각의 입점 규격을 정적 검사한다(읽기 전용, 파일 무변경).
+    load_catalog()를 우회해 조각별로 격리 진단 — 깨진 meta.json이 있어도 크래시하지
+    않고 문제를 조각명으로 특정 보고한다. 반환값이 비면 통과(exit 0), 있으면 위반(exit 1)."""
+    problems: list[str] = []
+    for meta_path in sorted(FRAGMENTS_DIR.glob("*/meta.json")):
+        frag_dir = meta_path.parent
+        name = frag_dir.name
+        if name.startswith("_"):
+            continue
+        # 폴더명: installed_names()의 마커 정규식(:start -->)과 같은 문자집합 — 어긋나면
+        # 설치는 되나 재탐지에서 누락돼 배타·멱등 보장이 깨진다.
+        if not re.fullmatch(r"[a-z0-9-]+", name):
+            problems.append(f"{name}: 폴더명이 [a-z0-9-]+ 형식이 아님 — 설치돼도 마커 재탐지에서 누락됨")
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as e:
+            problems.append(f"{name}: meta.json 파싱 실패 — {e}")
+            continue
+        if not isinstance(meta, dict):
+            problems.append(f"{name}: meta.json이 객체(dict)가 아님")
+            continue
+        for key in LINT_REQUIRED_KEYS:
+            if key not in meta:
+                problems.append(f"{name}: meta.json 필수 키 누락 — {key}")
+        corner = meta.get("corner")
+        if not (isinstance(corner, str) and corner.strip()):
+            problems.append(f"{name}: corner가 비어 있음 — 빈 corner끼리 우연히 배타 처리될 수 있음")
+        # scaffold=false(또는 미지정)면 본문 필수. scaffold=true(위임형)는 fragment.md 없어도 됨.
+        if not meta.get("scaffold") and not (frag_dir / "fragment.md").is_file():
+            problems.append(f"{name}: scaffold가 아닌데 fragment.md 없음")
+        hook_rel = meta.get("claude_settings_hook")
+        if hook_rel:
+            hook_file = frag_dir / hook_rel
+            if not hook_file.is_file():
+                problems.append(f"{name}: claude_settings_hook 파일 없음 — {hook_rel}")
+            else:
+                try:
+                    json.loads(hook_file.read_text(encoding="utf-8"))
+                except json.JSONDecodeError as e:
+                    problems.append(f"{name}: {hook_rel} 파싱 실패 — {e}")
+    return problems
+
+
 def print_catalog(catalog: dict[str, dict]) -> None:
     print("CLAUDE.md 구성 백화점 — 카탈로그")
     for i, (name, m) in enumerate(catalog.items(), 1):
@@ -205,7 +252,21 @@ def main() -> None:
     ap.add_argument("--pick", help="설치할 품목(쉼표 구분, 예: karpathy,agent-loop)")
     ap.add_argument("--yes", action="store_true", help="확인 프롬프트 생략")
     ap.add_argument("--dry-run", action="store_true", help="실제 쓰지 않고 미리보기")
+    ap.add_argument("--lint", action="store_true", help="카탈로그 조각 입점 규격 검사(exit 0=통과 1=위반)")
     args = ap.parse_args()
+
+    # --lint는 load_catalog()보다 먼저 — load_catalog는 깨진 meta.json에서 그대로 죽으므로
+    # 진단 도구가 그 앞에서 조각별로 격리 검사해야 트레이스백 없이 문제를 보고할 수 있다.
+    if args.lint:
+        problems = lint_catalog()
+        if problems:
+            print("[lint 실패] 다음 조각이 입점 규격을 벗어났습니다:")
+            for msg in problems:
+                print(f"  · {msg}")
+            sys.exit(1)
+        n = sum(1 for p in FRAGMENTS_DIR.glob("*/meta.json") if not p.parent.name.startswith("_"))
+        print(f"[lint] 전 품목({n}개) 규격 통과")
+        return
 
     catalog = load_catalog()
     if not catalog:

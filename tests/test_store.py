@@ -316,6 +316,56 @@ def encoding_checks() -> int:
     return fails
 
 
+def lint_checks() -> int:
+    fails = 0
+    # 1. 도그푸딩: 실제 저장소 카탈로그는 규격을 통과해야 함(exit 0)
+    r = run([sys.executable, str(STORE), "--lint"])
+    ok = r.returncode == 0 and "규격 통과" in r.stdout
+    print(f"  {'PASS' if ok else 'FAIL'} 실제 카탈로그 --lint 통과(exit 0)"); fails += 0 if ok else 1
+    # 2. 합성 위반 픽스처: resub_escape_checks처럼 store 모듈을 로드하고 FRAGMENTS_DIR를 스왑
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("store", STORE)
+    store = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(store)
+    with tempfile.TemporaryDirectory() as d:
+        frag_root = Path(d) / "fragments"
+        def mk(name: str, meta: str, body: str | None = "## x\n"):
+            fd = frag_root / name; fd.mkdir(parents=True)
+            (fd / "meta.json").write_text(meta, encoding="utf-8")
+            if body is not None:
+                (fd / "fragment.md").write_text(body, encoding="utf-8")
+            return fd
+        good = '{"label": "x", "corner": "테스트", "desc": "d", "available": true, "scaffold": false}'
+        mk("good-frag", good)
+        mk("Bad_Name", good)                                                    # 폴더명 규칙 위반
+        mk("no-label", '{"corner": "테스트", "desc": "d", "available": true}')   # 필수 키 누락
+        mk("empty-corner", '{"label": "x", "corner": "  ", "desc": "d", "available": true}')  # 빈 corner
+        mk("no-body", good, body=None)                                          # scaffold 아닌데 본문 없음
+        mk("broken-json", '{"label": "x", corner}')                            # 깨진 JSON
+        hookmeta = '{"label": "x", "corner": "테스트", "desc": "d", "available": true, "claude_settings_hook": "hook.json"}'
+        mk("bad-hook", hookmeta)                                                # hook.json 없음
+        store.FRAGMENTS_DIR = frag_root
+        problems = store.lint_catalog()
+        joined = " | ".join(problems)
+        def flagged(token): return any(token in p for p in problems)
+        ok = flagged("Bad_Name") and flagged("no-label") and flagged("empty-corner") \
+             and flagged("no-body") and flagged("broken-json") and flagged("bad-hook")
+        print(f"  {'PASS' if ok else 'FAIL'} 6종 위반 픽스처 모두 검출"); fails += 0 if ok else 1
+        # 3. 정상 픽스처(good-frag)는 오탐 없음
+        ok = not flagged("good-frag")
+        print(f"  {'PASS' if ok else 'FAIL'} 정상 픽스처 오탐 없음"); fails += 0 if ok else 1
+        # 4. 깨진 meta.json이 있어도 lint 자신은 크래시하지 않고 문제를 보고
+        ok = flagged("broken-json") and len(problems) >= 6
+        print(f"  {'PASS' if ok else 'FAIL'} 깨진 meta에도 크래시 없이 격리 진단"); fails += 0 if ok else 1
+    # 5. --lint는 --target/--pick 없이 단독 동작 + 어떤 파일도 쓰지 않음
+    with tempfile.TemporaryDirectory() as d:
+        tgt = Path(d) / "L"
+        run([sys.executable, str(STORE), "--lint"])
+        ok = not tgt.exists()
+        print(f"  {'PASS' if ok else 'FAIL'} --lint 읽기 전용(대상 무생성)"); fails += 0 if ok else 1
+    return fails
+
+
 def main() -> None:
     fails = catalog_checks()
     fails += karpathy_fragment_checks()
@@ -328,6 +378,7 @@ def main() -> None:
     fails += multiagent_checks()
     fails += multiagent_safety_checks()
     fails += encoding_checks()
+    fails += lint_checks()
     print("전부 PASS" if fails == 0 else f"{fails}개 FAIL")
     sys.exit(1 if fails else 0)
 

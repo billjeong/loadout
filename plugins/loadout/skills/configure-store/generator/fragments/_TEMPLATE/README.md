@@ -4,4 +4,5 @@
 2. `meta.json`을 채운다. **corner가 배타 관계를 결정한다** — 같은 코너 품목과는 동시 설치 불가.
 3. `fragment.md`에 규칙을 쓴다. 다른 구성과의 상호작용은 `[X도 설치된 경우]` 조건부 문단으로(별도 combo 품목 금지).
 4. 딸린 파일이 있으면 `files/` 아래에 대상 폴더 기준 상대 경로로 둔다(설치 시 그대로 복사됨).
-5. `python3 store.py --list` 로 카탈로그에 뜨는지 확인.
+5. `python3 store.py --lint` 로 입점 규격(폴더명 `[a-z0-9-]+`·meta.json 필수 키·corner·본문 존재)을 검사한다.
+6. `python3 store.py --list` 로 카탈로그에 뜨는지 확인.
