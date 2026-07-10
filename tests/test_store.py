@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -316,6 +317,54 @@ def encoding_checks() -> int:
     return fails
 
 
+def version_stamp_checks() -> int:
+    fails = 0
+    # (a) 하위호환: 기존 6조각(version 없음)은 무버전 마커 그대로 — 실사용 마커 무변화
+    with tempfile.TemporaryDirectory() as d:
+        tgt = Path(d) / "v0"
+        run([sys.executable, str(STORE), "--target", str(tgt), "--pick", "karpathy", "--yes"])
+        text = (tgt / "CLAUDE.md").read_text(encoding="utf-8")
+        ok = "<!-- store:karpathy:start -->" in text and "v=" not in text
+        print(f"  {'PASS' if ok else 'FAIL'} version 없는 조각은 무버전 마커(하위호환)"); fails += 0 if ok else 1
+    # (b~e) 합성 조각으로 버전 스탬프 동작 검증(importlib + FRAGMENTS_DIR 스왑)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("store", STORE)
+    store = importlib.util.module_from_spec(spec); spec.loader.exec_module(store)
+    with tempfile.TemporaryDirectory() as d:
+        frag_root = Path(d) / "fragments"
+        def mkfrag(version):
+            fd = frag_root / "vf"; fd.mkdir(parents=True, exist_ok=True)
+            fd.joinpath("meta.json").write_text(
+                json.dumps({"label": "vf", "corner": "t", "available": True, "version": version}), encoding="utf-8")
+            fd.joinpath("fragment.md").write_text(f"## vf body v{version}\n", encoding="utf-8")
+        store.FRAGMENTS_DIR = frag_root
+        # (b) version=1 → v=1 스탬프 + installed_names 인식
+        mkfrag("1")
+        tgt = Path(d) / "t"
+        store.install_fragment(tgt, "vf", dry=False)
+        text = (tgt / "CLAUDE.md").read_text(encoding="utf-8")
+        ok = "<!-- store:vf:start v=1 -->" in text and "vf" in store.installed_names(tgt)
+        print(f"  {'PASS' if ok else 'FAIL'} version=1 스탬프+installed_names 인식"); fails += 0 if ok else 1
+        # (c) 1→2 재설치 → 교체(v=1 잔존 없이 블록 1개)
+        mkfrag("2")
+        store.install_fragment(tgt, "vf", dry=False)
+        text = (tgt / "CLAUDE.md").read_text(encoding="utf-8")
+        ok = "v=2" in text and "v=1" not in text and text.count("<!-- store:vf:start") == 1
+        print(f"  {'PASS' if ok else 'FAIL'} 버전 상향 재설치=교체(중복 없음)"); fails += 0 if ok else 1
+        # (d) 레거시 무버전 마커 위에 버전부 조각 재설치 → append 아닌 교체
+        tgt2 = Path(d) / "t2"; tgt2.mkdir()
+        (tgt2 / "CLAUDE.md").write_text("<!-- store:vf:start -->\nLEGACY\n<!-- store:vf:end -->\n", encoding="utf-8")
+        store.install_fragment(tgt2, "vf", dry=False)
+        text = (tgt2 / "CLAUDE.md").read_text(encoding="utf-8")
+        ok = text.count("<!-- store:vf:start") == 1 and "LEGACY" not in text and "v=2" in text
+        print(f"  {'PASS' if ok else 'FAIL'} 레거시 무버전 마커도 교체(append 아님)"); fails += 0 if ok else 1
+        # (e) 회수 정규식: 버전 스탬프 블록을 marker_pattern이 잡는지(멀티 설치 시 유실 방지)
+        block = "<!-- store:vf:start v=3 -->\nbody\n<!-- store:vf:end -->"
+        ok = re.search(store.marker_pattern("vf"), block, re.S) is not None
+        print(f"  {'PASS' if ok else 'FAIL'} marker_pattern이 버전 스탬프 블록 매칭(회수 안전)"); fails += 0 if ok else 1
+    return fails
+
+
 def main() -> None:
     fails = catalog_checks()
     fails += karpathy_fragment_checks()
@@ -328,6 +377,7 @@ def main() -> None:
     fails += multiagent_checks()
     fails += multiagent_safety_checks()
     fails += encoding_checks()
+    fails += version_stamp_checks()
     print("전부 PASS" if fails == 0 else f"{fails}개 FAIL")
     sys.exit(1 if fails else 0)
 

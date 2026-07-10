@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+### Added
+- 조각 버전 스탬프: `meta.json`의 선택적 `version` 필드(기본 `"0"`)를 설치 마커에 `<!-- store:{name}:start v={version} -->`로 스탬프. 구버전 설치본 감지의 근거 데이터. 무버전 마커도 계속 인식하는 하위호환 정규식(`installed_names`·교체·회수 경로 모두). 기존 6개 조각 meta는 무수정이라 실제 마커는 변하지 않음.
+
 ## [0.2.0] - 2026-07-05
 ### Added
 - knot 조각 입점: 자동층 블록($KNOT_VAULT 게이트). 기존 `--with-knot` 관리블록 감지 시 생략(meta `skip_if_contains`).

@@ -26,8 +26,16 @@ FRAGMENTS_DIR = SCRIPT_DIR / "fragments"
 INSTRUCTION_FILE = "CLAUDE.md"   # 1차 = claude flavor만. 2차서 flavor 매핑 확장.
 
 
-def marker(name: str) -> tuple[str, str]:
-    return f"<!-- store:{name}:start -->", f"<!-- store:{name}:end -->"
+def marker(name: str, version: str = "0") -> tuple[str, str]:
+    v = f" v={version}" if version != "0" else ""   # 버전 미지정("0")은 접미사 없음 — 하위호환
+    return f"<!-- store:{name}:start{v} -->", f"<!-- store:{name}:end -->"
+
+
+def marker_pattern(name: str) -> str:
+    """버전 스탬프 유무·값과 무관하게 name 조각의 마커 블록 전체를 찾는 정규식.
+    구버전 무버전 마커와 신버전 스탬프 마커를 모두 잡아야 교체(멱등)·회수가 안전하다."""
+    esc = re.escape(name)
+    return rf"<!-- store:{esc}:start(?: v=[^ >]+)? -->.*?<!-- store:{esc}:end -->"
 
 
 def load_catalog() -> dict[str, dict]:
@@ -55,7 +63,7 @@ def installed_names(target: Path) -> set[str]:
     instr = target / INSTRUCTION_FILE
     if not instr.is_file():
         return set()
-    return set(re.findall(r"<!-- store:([a-z0-9-]+):start -->", instr.read_text(encoding="utf-8")))
+    return set(re.findall(r"<!-- store:([a-z0-9-]+):start(?: v=[^ >]+)? -->", instr.read_text(encoding="utf-8")))
 
 
 def check_exclusions(picks: list[str], installed: set[str], catalog: dict) -> list[str]:
@@ -103,12 +111,14 @@ def merge_claude_settings_hook(target: Path, hook_file: Path, dry: bool) -> str:
 def install_fragment(target: Path, name: str, dry: bool) -> str:
     """조각을 대상 CLAUDE.md에 멱등 삽입(마커 교체-또는-append) + files/ 트리 복사."""
     frag_dir = FRAGMENTS_DIR / name
-    start, end = marker(name)
+    meta = json.loads((frag_dir / "meta.json").read_text(encoding="utf-8"))
+    start, end = marker(name, meta.get("version", "0"))
     block = f"{start}\n{(frag_dir / 'fragment.md').read_text(encoding='utf-8').strip(chr(10))}\n{end}"
     instr = target / INSTRUCTION_FILE
     text = instr.read_text(encoding="utf-8") if instr.is_file() else ""
-    if start in text and end in text:
-        new = re.sub(re.escape(start) + r".*?" + re.escape(end), lambda m: block, text, count=1, flags=re.S)  # 치환문자열 backslash escape 해석 방지 — 조각 본문에 \g·\\ 있어도 byte-exact
+    pat = marker_pattern(name)   # 버전 유무 무관 매칭 — 구버전 스탬프 블록도 교체(append 중복 방지)
+    if re.search(pat, text, flags=re.S):
+        new = re.sub(pat, lambda m: block, text, count=1, flags=re.S)  # 치환문자열 backslash escape 해석 방지 — 조각 본문에 \g·\\ 있어도 byte-exact
         action = "교체"
     else:
         new = (text.rstrip("\n") + "\n\n" if text else "") + block + "\n"
@@ -129,7 +139,6 @@ def install_fragment(target: Path, name: str, dry: bool) -> str:
                 shutil.copy2(src, dest)
             copied += 1
     extra = f" (+딸린 파일 {copied}개)" if copied else ""
-    meta = json.loads((frag_dir / "meta.json").read_text(encoding="utf-8"))
     hook_rel = meta.get("claude_settings_hook")
     if hook_rel:
         msg = merge_claude_settings_hook(target, frag_dir / hook_rel, dry)
@@ -167,8 +176,7 @@ def install_multiagent(target: Path, dry: bool) -> str:
         if "karpathy" in names:
             print("  [안내] 멀티에이전트 템플릿에는 카파시 4원칙이 이미 내장 — 기존 karpathy 조각은 재부착하지 않습니다.")
         for name in sorted(names - {"multiagent", "karpathy"}):
-            start, end = marker(name)
-            m = re.search(re.escape(start) + r".*?" + re.escape(end), text, flags=re.S)
+            m = re.search(marker_pattern(name), text, flags=re.S)   # 버전 스탬프 블록도 회수(안 그러면 조각 유실)
             if m:
                 saved.append(m.group(0))
     if dry:
@@ -177,7 +185,7 @@ def install_multiagent(target: Path, dry: bool) -> str:
     if instr.is_file():
         import shutil
         shutil.copy2(instr, bak)
-        residue = re.sub(r"<!-- store:([a-z0-9-]+):start -->.*?<!-- store:\1:end -->", "", text, flags=re.S)
+        residue = re.sub(r"<!-- store:([a-z0-9-]+):start(?: v=[^ >]+)? -->.*?<!-- store:\1:end -->", "", text, flags=re.S)
         if residue.strip():
             print(f"  [주의] 기존 {INSTRUCTION_FILE}의 비-store 본문은 init.py가 덮어씁니다 — 백업: {bak}")
     rc = subprocess.run([sys.executable, str(init_py), "--flavor", "claude",
