@@ -1,0 +1,4 @@
+{"label": "Nordic Monolith 디자인", "corner": "디자인 규율",
+ "desc": "B&W Nordic Monolith 엔터프라이즈 디자인 규율 — 흑백 토큰·4px 그리드·Pretendard·WCAG AA(4.5:1)·AI 슬롭 시각패턴 차단",
+ "available": true, "scaffold": false,
+ "note": "토큰 값은 디자인 시스템 정본을 참조(대량 나열 없음). 컨슈머 디자인 트랙과 상호배타(디자인 규율 코너)"}

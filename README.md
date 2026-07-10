@@ -12,6 +12,10 @@
 | 에이전트 루프 | 자율성 | goal-prompt·채점표 템플릿 딸림 |
 | knot 지식 vault | 지식 관리 | 자동층 조각(능동 스킬=multi-agent-starter) |
 | goal 요금가드 | 비용 통제 | Stop 훅 배선(coach 필요) |
+| 어드바이저-워커 분업 | 실행 구조 | Opus 4.8 Advisor + Sonnet 5 Worker(Fable5·멀티와 배타) |
+| Nordic Monolith 디자인 | 디자인 규율 | B&W 엔터프라이즈 디자인 준수(AICube) |
+| 한국 지원사업 문서규율 | 문서 규율 | 개조식 문체·출처 표기 규율(AICube) |
+| AICube 표준 스택 | 스택 규약 | React 19+TS+Vite 6+Tailwind 4+Capacitor(AICube) |
 
 **규칙**: 같은 코너 = 상호배타, 코너가 다르면 조합 자유. 조합 품목은 없다 — 조각 안 `[X도 설치된 경우]` 조건부 문단이 조합을 처리한다.
 

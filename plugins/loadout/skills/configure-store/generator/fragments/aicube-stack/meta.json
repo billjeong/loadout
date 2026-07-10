@@ -1,0 +1,3 @@
+{"label": "AICube 표준 스택", "corner": "스택 규약",
+ "desc": "AICube 표준 스택 고정 — React 19 + TS + Vite 6 + Tailwind 4 + Capacitor (버전 고정·금지 스택·PWA·모바일 빌드 규약)",
+ "available": true, "scaffold": false, "note": ""}

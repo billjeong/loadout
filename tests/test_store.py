@@ -53,14 +53,16 @@ def catalog_checks() -> int:
     fails = 0
     metas = {p.parent.name: json.loads(p.read_text(encoding="utf-8"))
              for p in FRAGMENTS.glob("*/meta.json") if not p.parent.name.startswith("_")}
-    ok = set(metas) == {"karpathy", "fable5-solo", "multiagent", "agent-loop", "knot", "guard"}
-    print(f"  {'PASS' if ok else 'FAIL'} 카탈로그 6품목"); fails += 0 if ok else 1
+    expected = {"karpathy", "fable5-solo", "multiagent", "agent-loop", "knot", "guard",
+                "advisor-worker", "nordic-monolith", "krgrant-doc", "aicube-stack"}
+    ok = set(metas) == expected
+    print(f"  {'PASS' if ok else 'FAIL'} 카탈로그 10품목"); fails += 0 if ok else 1
     avail = {n for n, m in metas.items() if m.get("available")}
-    ok = avail == {"karpathy", "fable5-solo", "multiagent", "agent-loop", "knot", "guard"}
-    print(f"  {'PASS' if ok else 'FAIL'} available 6품목(전 품목 구매 가능)"); fails += 0 if ok else 1
+    ok = avail == expected
+    print(f"  {'PASS' if ok else 'FAIL'} available 10품목(전 품목 구매 가능)"); fails += 0 if ok else 1
     corners = {m["corner"] for m in metas.values()}
-    ok = {"행동 규율", "실행 구조", "자율성"} <= corners
-    print(f"  {'PASS' if ok else 'FAIL'} 코너 3종 존재"); fails += 0 if ok else 1
+    ok = {"행동 규율", "실행 구조", "자율성", "디자인 규율", "문서 규율", "스택 규약"} <= corners
+    print(f"  {'PASS' if ok else 'FAIL'} 코너 6종 존재"); fails += 0 if ok else 1
     r = run([sys.executable, str(STORE), "--list"])
     ok = r.returncode == 0 and "카파시" in r.stdout and "코너" in r.stdout
     print(f"  {'PASS' if ok else 'FAIL'} --list 출력"); fails += 0 if ok else 1
@@ -316,6 +318,53 @@ def encoding_checks() -> int:
     return fails
 
 
+def aicube_fragments_checks() -> int:
+    """AICube 포크 조각 4종(advisor-worker·nordic-monolith·krgrant-doc·aicube-stack) 검증."""
+    fails = 0
+    # 조각별: meta corner + fragment.md 핵심 키워드 + 조건부 문단
+    specs = {
+        "advisor-worker": ("실행 구조", ["Advisor", "Worker", "Opus 4.8", "Sonnet 5", "핸드오프", "에스컬레이션"],
+                           ["[에이전트 루프도 설치된 경우]", "[요금가드도 설치된 경우]"]),
+        "nordic-monolith": ("디자인 규율", ["4px", "Pretendard", "4.5:1", "그라디언트", "3열"],
+                            ["[AICube 표준 스택도 설치된 경우]", "[에이전트 루프도 설치된 경우]"]),
+        "krgrant-doc": ("문서 규율", ["개조식", "~합니다체", "기관명", "발행일", "URL", "미확인"],
+                       ["[knot 지식 vault도 설치된 경우]", "[에이전트 루프도 설치된 경우]"]),
+        "aicube-stack": ("스택 규약", ["React 19", "TypeScript", "Vite 6", "Tailwind", "Capacitor"],
+                        ["[Nordic Monolith 디자인도 설치된 경우]", "[어드바이저-워커 분업도 설치된 경우]"]),
+    }
+    for name, (corner, kws, conds) in specs.items():
+        meta = json.loads((FRAGMENTS / name / "meta.json").read_text(encoding="utf-8"))
+        frag = (FRAGMENTS / name / "fragment.md").read_text(encoding="utf-8")
+        ok = (meta["corner"] == corner and frag.startswith("## ")
+              and all(k in frag for k in kws) and all(c in frag for c in conds))
+        print(f"  {'PASS' if ok else 'FAIL'} {name} 내용·코너·조건부"); fails += 0 if ok else 1
+    with tempfile.TemporaryDirectory() as d:
+        # 설치 스모크
+        tgt = Path(d) / "a1"
+        r = run([sys.executable, str(STORE), "--target", str(tgt), "--pick", "advisor-worker", "--yes"])
+        ok = r.returncode == 0 and "<!-- store:advisor-worker:start -->" in (tgt / "CLAUDE.md").read_text(encoding="utf-8")
+        print(f"  {'PASS' if ok else 'FAIL'} advisor-worker 설치"); fails += 0 if ok else 1
+        # 신설 코너 3종 + 기존 코너 자유 조합
+        tgt2 = Path(d) / "a2"
+        r = run([sys.executable, str(STORE), "--target", str(tgt2),
+                 "--pick", "nordic-monolith,krgrant-doc,aicube-stack,karpathy", "--yes"])
+        text = (tgt2 / "CLAUDE.md").read_text(encoding="utf-8")
+        ok = (r.returncode == 0 and all(f"<!-- store:{n}:start -->" in text
+              for n in ("nordic-monolith", "krgrant-doc", "aicube-stack", "karpathy")))
+        print(f"  {'PASS' if ok else 'FAIL'} 신설 코너 3종 자유 조합"); fails += 0 if ok else 1
+        # advisor-worker ↔ fable5-solo 배타(실행 구조 코너 공유)
+        r = run([sys.executable, str(STORE), "--target", str(Path(d) / "a3"),
+                 "--pick", "advisor-worker,fable5-solo", "--yes"])
+        ok = r.returncode == 2
+        print(f"  {'PASS' if ok else 'FAIL'} advisor-worker↔fable5-solo 배타"); fails += 0 if ok else 1
+        # advisor-worker ↔ multiagent 배타(실행 구조)
+        r = run([sys.executable, str(STORE), "--target", str(Path(d) / "a4"),
+                 "--pick", "advisor-worker,multiagent", "--yes"])
+        ok = r.returncode == 2
+        print(f"  {'PASS' if ok else 'FAIL'} advisor-worker↔멀티에이전트 배타"); fails += 0 if ok else 1
+    return fails
+
+
 def main() -> None:
     fails = catalog_checks()
     fails += karpathy_fragment_checks()
@@ -328,6 +377,7 @@ def main() -> None:
     fails += multiagent_checks()
     fails += multiagent_safety_checks()
     fails += encoding_checks()
+    fails += aicube_fragments_checks()
     print("전부 PASS" if fails == 0 else f"{fails}개 FAIL")
     sys.exit(1 if fails else 0)
 

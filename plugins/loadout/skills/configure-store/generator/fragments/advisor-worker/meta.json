@@ -1,0 +1,4 @@
+{"label": "어드바이저-워커 분업", "corner": "실행 구조",
+ "desc": "Opus 4.8=Advisor(계획·설계·리뷰)·Sonnet 5=Worker(구현) 역할 분리 — 핸드오프·에스컬레이션·비용 규율",
+ "available": true, "scaffold": false,
+ "note": "실행 구조 코너 — Fable5 단독·멀티에이전트와 상호배타(동시 설치 불가)"}
