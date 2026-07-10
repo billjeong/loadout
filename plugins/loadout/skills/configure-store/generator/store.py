@@ -191,6 +191,52 @@ def install_multiagent(target: Path, dry: bool) -> str:
     return f"multiagent 스캐폴드 설치 (init.py 위임, 보존 조각 {len(saved)}개 재부착)"
 
 
+def run_upgrade(args, catalog: dict) -> None:
+    """--upgrade: 기설치 품목을 최신 조각 내용으로 재적용(마커 교체 멱등이라 안전).
+    카탈로그에서 사라진 품목은 건너뛰고, 위임형(scaffold)은 파괴적 재실행을 피해 안내만 한다.
+    '어떤 이름을 재적용할지'만 집합 연산으로 정하고 '무엇을 쓸지'는 install_fragment에 위임."""
+    if not args.target:
+        print("[error] --upgrade는 --target이 필요합니다.")
+        sys.exit(2)
+    target = Path(args.target).expanduser().resolve()
+    if target == SCRIPT_DIR or SCRIPT_DIR in target.parents or target in SCRIPT_DIR.parents:
+        sys.exit(f"[error] installer 트리 안에서는 실행할 수 없습니다: {target}")
+    installed = installed_names(target)
+    if multiagent_installed(target):
+        installed |= {"multiagent"}
+    refresh, gone, scaffold = [], [], []
+    for n in sorted(installed):
+        if n not in catalog or not catalog[n].get("available", True):
+            gone.append(n)
+        elif catalog[n].get("scaffold"):
+            scaffold.append(n)
+        else:
+            refresh.append(n)
+    for n in gone:
+        print(f"  [안내] {n}: 카탈로그에서 사라졌거나 입점 철회 — 건너뜁니다(기존 블록 유지).")
+    for n in scaffold:
+        print(f"  [안내] {catalog[n]['label']}: 위임형 품목은 --upgrade 대상에서 제외 — "
+              f"필요 시 configure-multiagent를 직접 재실행하세요.")
+    if not refresh:
+        print("  갱신할 품목이 없습니다.")
+        return
+    print(f"  target : {target}")
+    print(f"  갱신할 품목: {', '.join(catalog[n]['label'] for n in refresh)}")
+    if not args.yes and not args.dry_run:
+        if input("\n최신 조각으로 갱신할까요? [y/N]: ").strip().lower() not in ("y", "yes"):
+            sys.exit("취소됨")
+    prefix = "(dry) " if args.dry_run else ""
+    for n in refresh:
+        skip_marker = catalog[n].get("skip_if_contains")
+        if skip_marker:
+            instr = target / INSTRUCTION_FILE
+            if instr.is_file() and skip_marker in instr.read_text(encoding="utf-8"):
+                print(f"  [안내] {catalog[n].get('skip_note', catalog[n]['label'] + ' 생략')}")
+                continue
+        print(f"  {prefix}{install_fragment(target, n, dry=args.dry_run)}")
+    print("\n  완료.")
+
+
 def main() -> None:
     # Windows cp949 등 UTF-8이 아닌 콘솔에서 조각 설명·안내문의 EM DASH(—) 출력이
     # UnicodeEncodeError로 죽는 것을 막는다. argparse의 --help/오류 출력도 같은 스트림을
@@ -205,11 +251,19 @@ def main() -> None:
     ap.add_argument("--pick", help="설치할 품목(쉼표 구분, 예: karpathy,agent-loop)")
     ap.add_argument("--yes", action="store_true", help="확인 프롬프트 생략")
     ap.add_argument("--dry-run", action="store_true", help="실제 쓰지 않고 미리보기")
+    ap.add_argument("--upgrade", action="store_true", help="기설치 품목을 최신 조각 내용으로 재적용(신규 추가 아님)")
     args = ap.parse_args()
 
     catalog = load_catalog()
     if not catalog:
         sys.exit(f"[error] fragments가 없습니다: {FRAGMENTS_DIR}")
+
+    if args.upgrade:
+        if args.pick:
+            print("[error] --upgrade와 --pick은 함께 쓸 수 없습니다.")
+            sys.exit(2)
+        run_upgrade(args, catalog)
+        return
 
     if args.list or not (args.target and args.pick):
         print_catalog(catalog)

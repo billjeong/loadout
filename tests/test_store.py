@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -316,6 +317,71 @@ def encoding_checks() -> int:
     return fails
 
 
+def upgrade_checks() -> int:
+    fails = 0
+    with tempfile.TemporaryDirectory() as d:
+        # 1. 두 조각 설치 후 --upgrade → 두 마커 각 1개 유지, exit 0
+        tgt = Path(d) / "u1"
+        run([sys.executable, str(STORE), "--target", str(tgt), "--pick", "karpathy,agent-loop", "--yes"])
+        r = run([sys.executable, str(STORE), "--target", str(tgt), "--upgrade", "--yes"])
+        text = (tgt / "CLAUDE.md").read_text(encoding="utf-8")
+        ok = (r.returncode == 0 and text.count(KARPATHY_START) == 1
+              and text.count("<!-- store:agent-loop:start -->") == 1)
+        print(f"  {'PASS' if ok else 'FAIL'} 기설치 갱신(마커 유지)"); fails += 0 if ok else 1
+        # 2. 마커는 두고 본문만 훼손 → --upgrade → 원본 내용 복원
+        text = (tgt / "CLAUDE.md").read_text(encoding="utf-8")
+        broken = re.sub(r"(<!-- store:karpathy:start -->).*?(<!-- store:karpathy:end -->)",
+                        r"\1\nBROKEN-BODY\n\2", text, count=1, flags=re.S)
+        (tgt / "CLAUDE.md").write_text(broken, encoding="utf-8")
+        run([sys.executable, str(STORE), "--target", str(tgt), "--upgrade", "--yes"])
+        text = (tgt / "CLAUDE.md").read_text(encoding="utf-8")
+        ok = "BROKEN-BODY" not in text and "Think Before Coding" in text
+        print(f"  {'PASS' if ok else 'FAIL'} 훼손 본문 최신 조각으로 복원"); fails += 0 if ok else 1
+        # 3. 카탈로그에 없는 유령 마커 → --upgrade → 안내 + 유령 블록 보존
+        tgt2 = Path(d) / "u2"
+        run([sys.executable, str(STORE), "--target", str(tgt2), "--pick", "karpathy", "--yes"])
+        text = (tgt2 / "CLAUDE.md").read_text(encoding="utf-8")
+        (tgt2 / "CLAUDE.md").write_text(
+            text + "\n<!-- store:ghost:start -->\nGHOST\n<!-- store:ghost:end -->\n", encoding="utf-8")
+        r = run([sys.executable, str(STORE), "--target", str(tgt2), "--upgrade", "--yes"])
+        text = (tgt2 / "CLAUDE.md").read_text(encoding="utf-8")
+        ok = r.returncode == 0 and "사라졌거나" in r.stdout and "GHOST" in text
+        print(f"  {'PASS' if ok else 'FAIL'} 카탈로그 밖 유령 마커 보존+안내"); fails += 0 if ok else 1
+        # 4. --dry-run → 파일 무변경 + "(dry)"
+        tgt3 = Path(d) / "u3"
+        run([sys.executable, str(STORE), "--target", str(tgt3), "--pick", "karpathy", "--yes"])
+        before = (tgt3 / "CLAUDE.md").read_text(encoding="utf-8")
+        r = run([sys.executable, str(STORE), "--target", str(tgt3), "--upgrade", "--dry-run", "--yes"])
+        ok = (r.returncode == 0 and "(dry)" in r.stdout
+              and (tgt3 / "CLAUDE.md").read_text(encoding="utf-8") == before)
+        print(f"  {'PASS' if ok else 'FAIL'} dry-run 갱신은 무변경"); fails += 0 if ok else 1
+        # 5. 빈 폴더 → exit 0, "갱신할 품목이 없습니다"
+        r = run([sys.executable, str(STORE), "--target", str(Path(d) / "u4"), "--upgrade", "--yes"])
+        ok = r.returncode == 0 and "갱신할 품목이 없습니다" in r.stdout
+        print(f"  {'PASS' if ok else 'FAIL'} 설치 없으면 no-op"); fails += 0 if ok else 1
+        # 6. --upgrade + --pick 동시 → exit 2
+        r = run([sys.executable, str(STORE), "--target", str(tgt), "--upgrade", "--pick", "karpathy", "--yes"])
+        ok = r.returncode == 2
+        print(f"  {'PASS' if ok else 'FAIL'} --upgrade+--pick 동시 거부"); fails += 0 if ok else 1
+        # 7. --target 없이 --upgrade → exit 2
+        r = run([sys.executable, str(STORE), "--upgrade", "--yes"])
+        ok = r.returncode == 2 and "--target" in (r.stdout + r.stderr)
+        print(f"  {'PASS' if ok else 'FAIL'} --target 없으면 거부"); fails += 0 if ok else 1
+    # 8. 멀티 스캐폴드+조각 → --upgrade → 위임형 제외 안내, 조각만 갱신, init 재호출 안 함
+    with tempfile.TemporaryDirectory() as d:
+        fake = Path(d) / "fake_init.py"; fake.write_text(FAKE_INIT, encoding="utf-8")
+        env = {"LOADOUT_MULTIAGENT_INIT": str(fake)}
+        tgt = Path(d) / "u5"
+        run_env([sys.executable, str(STORE), "--target", str(tgt), "--pick", "multiagent,agent-loop", "--yes"], env)
+        (tgt / "_shared" / "orchestrator-rules.md").write_text("SENTINEL", encoding="utf-8")
+        r = run_env([sys.executable, str(STORE), "--target", str(tgt), "--upgrade", "--yes"], env)
+        ok = (r.returncode == 0 and "위임형" in r.stdout
+              and (tgt / "_shared" / "orchestrator-rules.md").read_text(encoding="utf-8") == "SENTINEL"
+              and (tgt / "CLAUDE.md").read_text(encoding="utf-8").count("<!-- store:agent-loop:start -->") == 1)
+        print(f"  {'PASS' if ok else 'FAIL'} 위임형 제외(init 재호출 안 함)+조각 갱신"); fails += 0 if ok else 1
+    return fails
+
+
 def main() -> None:
     fails = catalog_checks()
     fails += karpathy_fragment_checks()
@@ -328,6 +394,7 @@ def main() -> None:
     fails += multiagent_checks()
     fails += multiagent_safety_checks()
     fails += encoding_checks()
+    fails += upgrade_checks()
     print("전부 PASS" if fails == 0 else f"{fails}개 FAIL")
     sys.exit(1 if fails else 0)
 
