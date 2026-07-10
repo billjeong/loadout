@@ -316,6 +316,76 @@ def encoding_checks() -> int:
     return fails
 
 
+FAKE_INIT_FLAVOR = '''#!/usr/bin/env python3
+import argparse, pathlib
+ap = argparse.ArgumentParser()
+ap.add_argument("--flavor"); ap.add_argument("--target")
+ap.add_argument("--yes", action="store_true"); ap.add_argument("--no-validate", action="store_true")
+a = ap.parse_args()
+t = pathlib.Path(a.target); (t / "_shared").mkdir(parents=True, exist_ok=True)
+(t / "_shared" / "orchestrator-rules.md").write_text("stub", encoding="utf-8")
+(t / "FLAVOR_RECEIVED.txt").write_text(a.flavor, encoding="utf-8")
+instr = {"claude": "CLAUDE.md", "codex": "AGENTS.md", "agents": "AGENTS.md"}[a.flavor]
+(t / instr).write_text("# MultiAgent stub\\n", encoding="utf-8")
+'''
+
+
+def flavor_checks() -> int:
+    fails = 0
+    with tempfile.TemporaryDirectory() as d:
+        # 1. --flavor agents → AGENTS.md에 설치, CLAUDE.md 미생성
+        tgt = Path(d) / "f1"
+        r = run([sys.executable, str(STORE), "--target", str(tgt), "--flavor", "agents", "--pick", "karpathy", "--yes"])
+        ok = (r.returncode == 0 and (tgt / "AGENTS.md").is_file()
+              and KARPATHY_START in (tgt / "AGENTS.md").read_text(encoding="utf-8")
+              and not (tgt / "CLAUDE.md").is_file())
+        print(f"  {'PASS' if ok else 'FAIL'} --flavor agents → AGENTS.md 설치"); fails += 0 if ok else 1
+        # 2. codex도 AGENTS.md(별칭)
+        tgt2 = Path(d) / "f2"
+        run([sys.executable, str(STORE), "--target", str(tgt2), "--flavor", "codex", "--pick", "karpathy", "--yes"])
+        ok = (tgt2 / "AGENTS.md").is_file()
+        print(f"  {'PASS' if ok else 'FAIL'} codex도 AGENTS.md(별칭)"); fails += 0 if ok else 1
+        # 3. 잘못된 flavor → argparse exit 2
+        r = run([sys.executable, str(STORE), "--target", str(Path(d) / "f3"), "--flavor", "nope", "--pick", "karpathy", "--yes"])
+        ok = r.returncode == 2
+        print(f"  {'PASS' if ok else 'FAIL'} 잘못된 flavor 거부(exit 2)"); fails += 0 if ok else 1
+        # 4. 교차-flavor 배타: claude+fable5-solo 후 agents+multiagent(같은 코너) → exit 2, 무변경
+        tgt4 = Path(d) / "f4"
+        run([sys.executable, str(STORE), "--target", str(tgt4), "--flavor", "claude", "--pick", "fable5-solo", "--yes"])
+        before_c = (tgt4 / "CLAUDE.md").read_text(encoding="utf-8")
+        r = run([sys.executable, str(STORE), "--target", str(tgt4), "--flavor", "agents", "--pick", "multiagent", "--yes"])
+        ok = (r.returncode == 2 and not (tgt4 / "AGENTS.md").is_file()
+              and (tgt4 / "CLAUDE.md").read_text(encoding="utf-8") == before_c)
+        print(f"  {'PASS' if ok else 'FAIL'} 교차-flavor 배타(같은 코너) 거부"); fails += 0 if ok else 1
+        # 5. 같은 품목 다른 flavor 중복 허용
+        tgt5 = Path(d) / "f5"
+        run([sys.executable, str(STORE), "--target", str(tgt5), "--flavor", "claude", "--pick", "karpathy", "--yes"])
+        r = run([sys.executable, str(STORE), "--target", str(tgt5), "--flavor", "agents", "--pick", "karpathy", "--yes"])
+        ok = (r.returncode == 0 and KARPATHY_START in (tgt5 / "CLAUDE.md").read_text(encoding="utf-8")
+              and KARPATHY_START in (tgt5 / "AGENTS.md").read_text(encoding="utf-8"))
+        print(f"  {'PASS' if ok else 'FAIL'} 같은 품목 다른 flavor 중복 허용"); fails += 0 if ok else 1
+        # 6. flavors 제한: fable5-solo는 agents flavor 거부(exit 2)
+        r = run([sys.executable, str(STORE), "--target", str(Path(d) / "f6"), "--flavor", "agents", "--pick", "fable5-solo", "--yes"])
+        ok = r.returncode == 2 and "flavor" in r.stdout
+        print(f"  {'PASS' if ok else 'FAIL'} flavors 제한 조각 거부(fable5-solo↔agents)"); fails += 0 if ok else 1
+        # 7. guard는 flavor 무관 — agents로도 settings.json 훅 병합
+        tgt7 = Path(d) / "f7"
+        run([sys.executable, str(STORE), "--target", str(tgt7), "--flavor", "agents", "--pick", "guard", "--yes"])
+        s = tgt7 / ".claude" / "settings.json"
+        ok = (tgt7 / "AGENTS.md").is_file() and s.is_file() and "coach --hook" in s.read_text(encoding="utf-8")
+        print(f"  {'PASS' if ok else 'FAIL'} guard 훅은 flavor 무관"); fails += 0 if ok else 1
+    # 8. install_multiagent에 flavor 포워딩(하드코딩 claude가 아닌 선택값)
+    with tempfile.TemporaryDirectory() as d:
+        fake = Path(d) / "fi.py"; fake.write_text(FAKE_INIT_FLAVOR, encoding="utf-8")
+        env = {"LOADOUT_MULTIAGENT_INIT": str(fake)}
+        tgt = Path(d) / "f8"
+        r = run_env([sys.executable, str(STORE), "--target", str(tgt), "--flavor", "agents", "--pick", "multiagent", "--yes"], env)
+        ok = (r.returncode == 0 and (tgt / "FLAVOR_RECEIVED.txt").is_file()
+              and (tgt / "FLAVOR_RECEIVED.txt").read_text(encoding="utf-8") == "agents")
+        print(f"  {'PASS' if ok else 'FAIL'} install_multiagent flavor 포워딩(agents)"); fails += 0 if ok else 1
+    return fails
+
+
 def main() -> None:
     fails = catalog_checks()
     fails += karpathy_fragment_checks()
@@ -328,6 +398,7 @@ def main() -> None:
     fails += multiagent_checks()
     fails += multiagent_safety_checks()
     fails += encoding_checks()
+    fails += flavor_checks()
     print("전부 PASS" if fails == 0 else f"{fails}개 FAIL")
     sys.exit(1 if fails else 0)
 

@@ -23,7 +23,12 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 FRAGMENTS_DIR = SCRIPT_DIR / "fragments"
-INSTRUCTION_FILE = "CLAUDE.md"   # 1차 = claude flavor만. 2차서 flavor 매핑 확장.
+# flavor → 대상 지침 파일. codex·agents는 벤더중립 AGENTS.md로 수렴(별칭).
+FLAVOR_FILES = {"claude": "CLAUDE.md", "codex": "AGENTS.md", "agents": "AGENTS.md"}
+
+
+def instruction_file(flavor: str) -> str:
+    return FLAVOR_FILES[flavor]
 
 
 def marker(name: str) -> tuple[str, str]:
@@ -51,11 +56,22 @@ def print_catalog(catalog: dict[str, dict]) -> None:
     print("\n규칙: 같은 코너 품목끼리는 함께 설치할 수 없습니다(상호배타). 코너가 다르면 조합 자유.")
 
 
-def installed_names(target: Path) -> set[str]:
-    instr = target / INSTRUCTION_FILE
+def installed_names(target: Path, flavor: str = "claude") -> set[str]:
+    instr = target / instruction_file(flavor)
     if not instr.is_file():
         return set()
     return set(re.findall(r"<!-- store:([a-z0-9-]+):start -->", instr.read_text(encoding="utf-8")))
+
+
+def installed_names_all_flavors(target: Path) -> set[str]:
+    """모든 flavor 지침 파일의 마커를 합집합으로 스캔 — 교차-flavor 배타 판정용.
+    (어디에 쓸지는 flavor별, 뭐가 이미 있는지 판정은 target 전체 기준으로 분리한다.)"""
+    names: set[str] = set()
+    for fname in sorted(set(FLAVOR_FILES.values())):
+        instr = target / fname
+        if instr.is_file():
+            names |= set(re.findall(r"<!-- store:([a-z0-9-]+):start -->", instr.read_text(encoding="utf-8")))
+    return names
 
 
 def check_exclusions(picks: list[str], installed: set[str], catalog: dict) -> list[str]:
@@ -100,12 +116,12 @@ def merge_claude_settings_hook(target: Path, hook_file: Path, dry: bool) -> str:
     return "Stop 훅 병합 → .claude/settings.json (coach --hook)"
 
 
-def install_fragment(target: Path, name: str, dry: bool) -> str:
-    """조각을 대상 CLAUDE.md에 멱등 삽입(마커 교체-또는-append) + files/ 트리 복사."""
+def install_fragment(target: Path, name: str, dry: bool, flavor: str = "claude") -> str:
+    """조각을 대상 지침 파일에 멱등 삽입(마커 교체-또는-append) + files/ 트리 복사."""
     frag_dir = FRAGMENTS_DIR / name
     start, end = marker(name)
     block = f"{start}\n{(frag_dir / 'fragment.md').read_text(encoding='utf-8').strip(chr(10))}\n{end}"
-    instr = target / INSTRUCTION_FILE
+    instr = target / instruction_file(flavor)
     text = instr.read_text(encoding="utf-8") if instr.is_file() else ""
     if start in text and end in text:
         new = re.sub(re.escape(start) + r".*?" + re.escape(end), lambda m: block, text, count=1, flags=re.S)  # 치환문자열 backslash escape 해석 방지 — 조각 본문에 \g·\\ 있어도 byte-exact
@@ -134,7 +150,7 @@ def install_fragment(target: Path, name: str, dry: bool) -> str:
     if hook_rel:
         msg = merge_claude_settings_hook(target, frag_dir / hook_rel, dry)
         extra += f" (+{msg})"
-    return f"{name} {action} → {INSTRUCTION_FILE}{extra}"
+    return f"{name} {action} → {instruction_file(flavor)}{extra}"
 
 
 def find_multiagent_init() -> Path | None:
@@ -148,22 +164,23 @@ def find_multiagent_init() -> Path | None:
 
 
 def multiagent_installed(target: Path) -> bool:
-    return "multiagent" in installed_names(target) or (target / "_shared" / "orchestrator-rules.md").is_file()
+    # 다른 flavor로 설치된 스캐폴드도 재감지 — 합집합 스캔 + _shared 휴리스틱.
+    return "multiagent" in installed_names_all_flavors(target) or (target / "_shared" / "orchestrator-rules.md").is_file()
 
 
-def install_multiagent(target: Path, dry: bool) -> str:
+def install_multiagent(target: Path, dry: bool, flavor: str = "claude") -> str:
     """멀티에이전트 스캐폴드를 설치된 multi-agent-starter의 init.py에 위임.
-    init.py가 CLAUDE.md를 통째로 쓰므로 기존 조각 블록을 회수했다가 재-append(보존).
+    init.py가 지침 파일을 통째로 쓰므로 기존 조각 블록을 회수했다가 재-append(보존).
     karpathy 조각은 템플릿에 4원칙이 내장돼 있어 재부착하지 않는다."""
     init_py = find_multiagent_init()
     if init_py is None:
         sys.exit("[error] multi-agent-starter 플러그인을 찾지 못했습니다. "
                  "먼저 설치하거나 LOADOUT_MULTIAGENT_INIT로 init.py 경로를 지정하세요.")
-    instr = target / INSTRUCTION_FILE
+    instr = target / instruction_file(flavor)
     saved: list[str] = []
     text = instr.read_text(encoding="utf-8") if instr.is_file() else ""
     if text:
-        names = installed_names(target)
+        names = installed_names(target, flavor)
         if "karpathy" in names:
             print("  [안내] 멀티에이전트 템플릿에는 카파시 4원칙이 이미 내장 — 기존 karpathy 조각은 재부착하지 않습니다.")
         for name in sorted(names - {"multiagent", "karpathy"}):
@@ -173,17 +190,18 @@ def install_multiagent(target: Path, dry: bool) -> str:
                 saved.append(m.group(0))
     if dry:
         return f"multiagent 스캐폴드 위임 예정 ({init_py}, 보존 조각 {len(saved)}개)"
-    bak = target / f"{INSTRUCTION_FILE}.loadout-bak"
+    instr_name = instruction_file(flavor)
+    bak = target / f"{instr_name}.loadout-bak"
     if instr.is_file():
         import shutil
         shutil.copy2(instr, bak)
         residue = re.sub(r"<!-- store:([a-z0-9-]+):start -->.*?<!-- store:\1:end -->", "", text, flags=re.S)
         if residue.strip():
-            print(f"  [주의] 기존 {INSTRUCTION_FILE}의 비-store 본문은 init.py가 덮어씁니다 — 백업: {bak}")
-    rc = subprocess.run([sys.executable, str(init_py), "--flavor", "claude",
+            print(f"  [주의] 기존 {instr_name}의 비-store 본문은 init.py가 덮어씁니다 — 백업: {bak}")
+    rc = subprocess.run([sys.executable, str(init_py), "--flavor", flavor,
                          "--target", str(target), "--yes", "--no-validate"]).returncode
     if rc != 0:
-        note = f" — 이전 {INSTRUCTION_FILE} 백업: {bak}" if bak.is_file() else ""
+        note = f" — 이전 {instr_name} 백업: {bak}" if bak.is_file() else ""
         sys.exit(f"[error] init.py 실패 (exit {rc}){note}")
     if saved:
         text = instr.read_text(encoding="utf-8").rstrip("\n")
@@ -205,6 +223,8 @@ def main() -> None:
     ap.add_argument("--pick", help="설치할 품목(쉼표 구분, 예: karpathy,agent-loop)")
     ap.add_argument("--yes", action="store_true", help="확인 프롬프트 생략")
     ap.add_argument("--dry-run", action="store_true", help="실제 쓰지 않고 미리보기")
+    ap.add_argument("--flavor", choices=sorted(FLAVOR_FILES), default="claude",
+                    help="대상 지침 파일 계열(claude=CLAUDE.md, codex·agents=AGENTS.md)")
     args = ap.parse_args()
 
     catalog = load_catalog()
@@ -226,12 +246,20 @@ def main() -> None:
         for p in unavailable:
             print(f"[안내] {catalog[p]['label']}: {catalog[p]['note']}")
         sys.exit(2)
+    # meta의 선택적 flavors가 있으면 해당 flavor로만 설치 허용(예: Claude 특정 조각).
+    restricted = [p for p in picks if catalog[p].get("flavors") and args.flavor not in catalog[p]["flavors"]]
+    if restricted:
+        for p in restricted:
+            print(f"[안내] {catalog[p]['label']}: {args.flavor} flavor에는 설치할 수 없습니다"
+                  f"(허용: {', '.join(catalog[p]['flavors'])}).")
+        sys.exit(2)
 
     target = Path(args.target).expanduser().resolve()
     if target == SCRIPT_DIR or SCRIPT_DIR in target.parents or target in SCRIPT_DIR.parents:
         sys.exit(f"[error] installer 트리 안에는 설치할 수 없습니다: {target}")
 
-    installed = installed_names(target)
+    # 배타 판정은 target 전체(모든 flavor 파일) 기준 — 다른 flavor에 깔린 같은 코너도 감지.
+    installed = installed_names_all_flavors(target)
     if multiagent_installed(target):
         installed |= {"multiagent"}
     problems = check_exclusions(picks, installed, catalog)
@@ -255,15 +283,15 @@ def main() -> None:
     ordered = sorted(picks, key=lambda p: 0 if catalog[p].get("scaffold") else 1)
     for p in ordered:
         if catalog[p].get("scaffold"):
-            print(f"  {prefix}{install_multiagent(target, dry=args.dry_run)}")
+            print(f"  {prefix}{install_multiagent(target, dry=args.dry_run, flavor=args.flavor)}")
             continue
         skip_marker = catalog[p].get("skip_if_contains")
         if skip_marker:
-            instr = target / INSTRUCTION_FILE
+            instr = target / instruction_file(args.flavor)
             if instr.is_file() and skip_marker in instr.read_text(encoding="utf-8"):
                 print(f"  [안내] {catalog[p].get('skip_note', catalog[p]['label'] + ' 생략')}")
                 continue
-        print(f"  {prefix}{install_fragment(target, p, dry=args.dry_run)}")
+        print(f"  {prefix}{install_fragment(target, p, dry=args.dry_run, flavor=args.flavor)}")
     print("\n  완료.")
 
 
