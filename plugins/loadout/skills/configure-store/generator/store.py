@@ -269,9 +269,18 @@ def main() -> None:
             print(f"  · {msg}")
         sys.exit(2)
 
-    if "karpathy" in picks and ("multiagent" in picks or "multiagent" in installed):
+    # karpathy 생략은 '이번에 쓰는 flavor 파일에 멀티 템플릿이 들어가는가'로 판단한다 —
+    # 교차-flavor 배타(union)와는 다른 축이다. 다른 flavor 파일에만 멀티가 깔려 있으면
+    # 이 파일에는 4원칙이 없으므로 생략하면 안 된다(생략 시 조용한 no-op).
+    ma_in_this_flavor = "multiagent" in picks or (
+        (target / instruction_file(args.flavor)).is_file() and "multiagent" in installed)
+    if "karpathy" in picks and ma_in_this_flavor:
         print("  [안내] 멀티에이전트 템플릿에는 카파시 4원칙이 이미 내장 — karpathy 설치를 생략합니다.")
         picks = [p for p in picks if p != "karpathy"]
+
+    if not picks:
+        print("  설치할 품목이 없습니다(전부 생략됨) — 대상 파일은 변경되지 않았습니다.")
+        return
 
     print(f"  target : {target}")
     print(f"  담은 품목: {', '.join(catalog[p]['label'] for p in picks)}")

@@ -383,6 +383,21 @@ def flavor_checks() -> int:
         ok = (r.returncode == 0 and (tgt / "FLAVOR_RECEIVED.txt").is_file()
               and (tgt / "FLAVOR_RECEIVED.txt").read_text(encoding="utf-8") == "agents")
         print(f"  {'PASS' if ok else 'FAIL'} install_multiagent flavor 포워딩(agents)"); fails += 0 if ok else 1
+        # 9. [회귀] 다른 flavor에 멀티가 깔려 있어도 이 flavor의 karpathy 설치는 조용히 생략되면 안 됨
+        tgt9 = Path(d) / "f9"
+        run_env([sys.executable, str(STORE), "--target", str(tgt9), "--flavor", "claude",
+                 "--pick", "multiagent", "--yes"], env)
+        r = run_env([sys.executable, str(STORE), "--target", str(tgt9), "--flavor", "agents",
+                     "--pick", "karpathy", "--yes"], env)
+        ok = (r.returncode == 0 and (tgt9 / "AGENTS.md").is_file()
+              and KARPATHY_START in (tgt9 / "AGENTS.md").read_text(encoding="utf-8"))
+        print(f"  {'PASS' if ok else 'FAIL'} 타 flavor 멀티가 이 flavor 설치를 막지 않음"); fails += 0 if ok else 1
+        # 10. [회귀] 같은 flavor에 멀티가 있으면 karpathy는 여전히 생략(기존 계약 유지)
+        r = run_env([sys.executable, str(STORE), "--target", str(tgt9), "--flavor", "claude",
+                     "--pick", "karpathy", "--yes"], env)
+        ok = (r.returncode == 0 and "내장" in r.stdout
+              and KARPATHY_START not in (tgt9 / "CLAUDE.md").read_text(encoding="utf-8"))
+        print(f"  {'PASS' if ok else 'FAIL'} 같은 flavor 멀티면 karpathy 생략 유지"); fails += 0 if ok else 1
     return fails
 
 
