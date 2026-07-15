@@ -33,10 +33,12 @@ def marker(name: str) -> tuple[str, str]:
 
 def render_diff(before: str, after: str, label: str) -> str:
     """before→after의 unified diff 문자열(변경 없으면 빈 문자열).
-    splitlines(keepends=True) + ''.join — 각 줄에 개행이 이미 붙어 중복 개행을 피한다."""
-    return "".join(difflib.unified_diff(
-        before.splitlines(keepends=True), after.splitlines(keepends=True),
-        fromfile=f"{label} (변경 전)", tofile=f"{label} (변경 후)"))
+    splitlines(keepends=False) + lineterm="" 로 개행을 우리가 통제한다 — keepends=True는
+    마지막 줄에 개행이 없는 파일에서 difflib이 `\\ No newline` 표기를 안 붙이는 탓에
+    -줄과 +줄이 한 줄로 용접된다."""
+    return "\n".join(difflib.unified_diff(
+        before.splitlines(), after.splitlines(),
+        fromfile=f"{label} (변경 전)", tofile=f"{label} (변경 후)", lineterm=""))
 
 
 def load_catalog() -> dict[str, dict]:
@@ -195,6 +197,12 @@ def install_multiagent(target: Path, dry: bool) -> str:
                 saved.append(m.group(0))
     if dry:
         # 위임 대상 init.py가 자체 dry-run을 지원하지 않아 CLAUDE.md diff 미리보기 불가 — 범위 밖.
+        # 다만 init.py는 파일을 통째로 새로 쓰므로, 실제 실행 때와 똑같이 덮어쓰기 경고를 미리
+        # 낸다 — 이게 없으면 같은 실행의 다른 조각 diff가 사용자 본문을 '보존됨'처럼 보여준다.
+        residue = re.sub(r"<!-- store:([a-z0-9-]+):start -->.*?<!-- store:\1:end -->", "", text, flags=re.S)
+        if residue.strip():
+            print(f"  [주의] 기존 {INSTRUCTION_FILE}의 비-store 본문은 init.py가 덮어씁니다"
+                  f" — 아래 다른 조각의 diff는 그 덮어쓰기를 반영하지 않습니다(dry-run이라 지금은 미변경).")
         return f"multiagent 스캐폴드 위임 예정 ({init_py}, 보존 조각 {len(saved)}개)"
     bak = target / f"{INSTRUCTION_FILE}.loadout-bak"
     if instr.is_file():

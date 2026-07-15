@@ -347,6 +347,24 @@ def dry_run_diff_checks() -> int:
               and not (tgt3 / ".claude" / "settings.json").is_file()
               and not (tgt3 / "CLAUDE.md").is_file())
         print(f"  {'PASS' if ok else 'FAIL'} guard settings.json diff + 미생성"); fails += 0 if ok else 1
+        # 5. [회귀] 대상 파일이 개행 없이 끝나도 -줄/+줄이 용접되지 않음
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("store", STORE)
+        store = importlib.util.module_from_spec(spec); spec.loader.exec_module(store)
+        diff = store.render_diff("# R\nLAST-NO-NEWLINE", "# R\nLAST-NO-NEWLINE\n\nADDED\n", "X")
+        welded = [l for l in diff.splitlines() if l.startswith("-") and "+" in l[1:]]
+        ok = not welded and any(l == "+ADDED" for l in diff.splitlines())
+        print(f"  {'PASS' if ok else 'FAIL'} 개행 없이 끝나는 파일도 diff 용접 없음"); fails += 0 if ok else 1
+        # 6. [회귀] multiagent 동반 dry-run은 init.py 덮어쓰기 경고를 낸다
+        with tempfile.TemporaryDirectory() as d2:
+            fake = Path(d2) / "fi.py"; fake.write_text(FAKE_INIT, encoding="utf-8")
+            tgt5 = Path(d2) / "dd5"; tgt5.mkdir(parents=True)
+            (tgt5 / "CLAUDE.md").write_text("# 사내 규칙\n\n반드시 보존돼야 하는 사용자 본문.\n", encoding="utf-8")
+            r = run_env([sys.executable, str(STORE), "--target", str(tgt5),
+                         "--pick", "multiagent,guard", "--dry-run", "--yes"],
+                        {"LOADOUT_MULTIAGENT_INIT": str(fake)})
+            ok = r.returncode == 0 and "[주의]" in r.stdout and "덮어씁니다" in r.stdout
+            print(f"  {'PASS' if ok else 'FAIL'} multiagent 동반 dry-run 덮어쓰기 경고"); fails += 0 if ok else 1
     return fails
 
 
