@@ -316,6 +316,45 @@ def encoding_checks() -> int:
     return fails
 
 
+def marker_anchoring_checks() -> int:
+    """마커는 '자기 줄 전체'를 차지할 때만 설치본이다 — 사용자 본문 속 마커 인용을
+    설치본으로 오인해 문장을 덮어쓰던 회귀를 막는다."""
+    fails = 0
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("store", STORE)
+    store = importlib.util.module_from_spec(spec); spec.loader.exec_module(store)
+    names = lambda t: set(store.INSTALLED_BLOCK_RE.findall(t))
+    # 1. 정상 블록은 인식
+    ok = names("<!-- store:guard:start -->\nB\n<!-- store:guard:end -->\n") == {"guard"}
+    print(f"  {'PASS' if ok else 'FAIL'} 정상 블록 인식"); fails += 0 if ok else 1
+    # 2. 본문 속 인라인 언급은 설치본이 아님
+    ok = names("조각은 <!-- store:guard:start --> 부터 <!-- store:guard:end --> 까지다.\n") == set()
+    print(f"  {'PASS' if ok else 'FAIL'} 인라인 마커 인용은 설치본 아님"); fails += 0 if ok else 1
+    # 3. end 없는 고아 start도 설치본이 아님
+    ok = names("<!-- store:x:start -->\n본문\n") == set()
+    print(f"  {'PASS' if ok else 'FAIL'} 고아 start는 설치본 아님"); fails += 0 if ok else 1
+    # 4. 고아 start가 앞에 있어도 진짜 블록만 매칭(사이 사용자 본문 불가침)
+    t = ("<!-- store:x:start -->\n사용자 본문\n\n## 팀 규칙\n- 스테이징 검증\n\n"
+         "<!-- store:x:start -->\nREAL\n<!-- store:x:end -->\n")
+    m = store.block_pattern("x").search(t)
+    ok = m is not None and "스테이징 검증" not in m.group(0) and "REAL" in m.group(0)
+    print(f"  {'PASS' if ok else 'FAIL'} 고아 마커 있어도 진짜 블록만 매칭"); fails += 0 if ok else 1
+    # 5. 들여쓴 마커(코드블록 예시)는 설치본 아님
+    ok = names("    <!-- store:g:start -->\n    x\n    <!-- store:g:end -->\n") == set()
+    print(f"  {'PASS' if ok else 'FAIL'} 들여쓴 마커는 설치본 아님"); fails += 0 if ok else 1
+    # 6. end-to-end: 본문이 마커를 인용해도 설치가 그 문장을 먹지 않음
+    with tempfile.TemporaryDirectory() as d:
+        tgt = Path(d) / "ma"; tgt.mkdir(parents=True)
+        prose = "## 메모\n조각은 <!-- store:guard:start --> 부터 <!-- store:guard:end --> 까지 감싼다.\n"
+        (tgt / "CLAUDE.md").write_text(prose, encoding="utf-8")
+        r = run([sys.executable, str(STORE), "--target", str(tgt), "--pick", "guard", "--yes"])
+        text = (tgt / "CLAUDE.md").read_text(encoding="utf-8")
+        ok = (r.returncode == 0 and "부터" in text and "까지 감싼다" in text
+              and text.count("<!-- store:guard:start -->") == 2)   # 인용 1 + 실제 설치 1
+        print(f"  {'PASS' if ok else 'FAIL'} 설치가 본문의 마커 인용 문장을 먹지 않음"); fails += 0 if ok else 1
+    return fails
+
+
 def main() -> None:
     fails = catalog_checks()
     fails += karpathy_fragment_checks()
@@ -328,6 +367,7 @@ def main() -> None:
     fails += multiagent_checks()
     fails += multiagent_safety_checks()
     fails += encoding_checks()
+    fails += marker_anchoring_checks()
     print("전부 PASS" if fails == 0 else f"{fails}개 FAIL")
     sys.exit(1 if fails else 0)
 

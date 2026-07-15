@@ -30,6 +30,23 @@ def marker(name: str) -> tuple[str, str]:
     return f"<!-- store:{name}:start -->", f"<!-- store:{name}:end -->"
 
 
+def block_pattern(name: str) -> re.Pattern:
+    """설치된 조각 블록만 매칭 — 마커가 각각 '자기 줄 전체'를 차지하는 start~end 쌍.
+    설치기는 항상 마커를 단독 줄로 쓴다(install_fragment의 block 조립). 줄 앵커링이 없으면
+    사용자 본문 속 마커 '언급'(예: 문장 중간에 인용)을 설치본으로 오인해 그 사이 문장을
+    조각으로 덮어쓴다. 블록 내부에 같은 이름의 start/end가 다시 나오지 않게 막아,
+    고아 start 마커가 있어도 진짜 블록만 잡는다."""
+    s, e = (re.escape(m) for m in marker(name))
+    return re.compile(rf"^{s}$(?:(?!^{s}$)(?!^{e}$)[\s\S])*?^{e}$", re.M)
+
+
+# 온전한 블록(줄 단위 start~end 쌍)이 있는 조각 이름만 캡처 — 고아 마커·본문 인용은 제외.
+INSTALLED_BLOCK_RE = re.compile(
+    r"^<!-- store:([a-z0-9-]+):start -->$"
+    r"(?:(?!^<!-- store:\1:start -->$)(?!^<!-- store:\1:end -->$)[\s\S])*?"
+    r"^<!-- store:\1:end -->$", re.M)
+
+
 def load_catalog() -> dict[str, dict]:
     catalog: dict[str, dict] = {}
     for meta_path in sorted(FRAGMENTS_DIR.glob("*/meta.json")):
@@ -55,7 +72,7 @@ def installed_names(target: Path) -> set[str]:
     instr = target / INSTRUCTION_FILE
     if not instr.is_file():
         return set()
-    return set(re.findall(r"<!-- store:([a-z0-9-]+):start -->", instr.read_text(encoding="utf-8")))
+    return set(INSTALLED_BLOCK_RE.findall(instr.read_text(encoding="utf-8")))
 
 
 def check_exclusions(picks: list[str], installed: set[str], catalog: dict) -> list[str]:
@@ -107,8 +124,9 @@ def install_fragment(target: Path, name: str, dry: bool) -> str:
     block = f"{start}\n{(frag_dir / 'fragment.md').read_text(encoding='utf-8').strip(chr(10))}\n{end}"
     instr = target / INSTRUCTION_FILE
     text = instr.read_text(encoding="utf-8") if instr.is_file() else ""
-    if start in text and end in text:
-        new = re.sub(re.escape(start) + r".*?" + re.escape(end), lambda m: block, text, count=1, flags=re.S)  # 치환문자열 backslash escape 해석 방지 — 조각 본문에 \g·\\ 있어도 byte-exact
+    pat = block_pattern(name)
+    if pat.search(text):
+        new = pat.sub(lambda m: block, text, count=1)  # 치환문자열 backslash escape 해석 방지 — 조각 본문에 \g·\\ 있어도 byte-exact
         action = "교체"
     else:
         new = (text.rstrip("\n") + "\n\n" if text else "") + block + "\n"
@@ -167,8 +185,7 @@ def install_multiagent(target: Path, dry: bool) -> str:
         if "karpathy" in names:
             print("  [안내] 멀티에이전트 템플릿에는 카파시 4원칙이 이미 내장 — 기존 karpathy 조각은 재부착하지 않습니다.")
         for name in sorted(names - {"multiagent", "karpathy"}):
-            start, end = marker(name)
-            m = re.search(re.escape(start) + r".*?" + re.escape(end), text, flags=re.S)
+            m = block_pattern(name).search(text)   # 줄 앵커링된 진짜 블록만 회수
             if m:
                 saved.append(m.group(0))
     if dry:
@@ -177,7 +194,7 @@ def install_multiagent(target: Path, dry: bool) -> str:
     if instr.is_file():
         import shutil
         shutil.copy2(instr, bak)
-        residue = re.sub(r"<!-- store:([a-z0-9-]+):start -->.*?<!-- store:\1:end -->", "", text, flags=re.S)
+        residue = INSTALLED_BLOCK_RE.sub("", text)
         if residue.strip():
             print(f"  [주의] 기존 {INSTRUCTION_FILE}의 비-store 본문은 init.py가 덮어씁니다 — 백업: {bak}")
     rc = subprocess.run([sys.executable, str(init_py), "--flavor", "claude",
